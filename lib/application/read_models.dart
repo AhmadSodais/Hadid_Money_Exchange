@@ -445,3 +445,72 @@ final class AuditEntry {
   final String? beforeJson;
   final String? afterJson;
 }
+
+/// A role with its granted permissions and how many users hold it.
+final class RoleRecord {
+  const RoleRecord({
+    required this.id,
+    required this.code,
+    required this.name,
+    required this.isSystem,
+    required this.permissions,
+    required this.userCount,
+  });
+
+  final int id;
+  final String code;
+  final String name;
+  final bool isSystem;
+  final Set<String> permissions;
+  final int userCount;
+
+  /// The administrator role always holds every permission.
+  bool get isAdmin => code == 'admin';
+}
+
+/// A staff account as shown in user management. Never carries the password.
+final class UserRecord {
+  const UserRecord({
+    required this.id,
+    required this.username,
+    required this.displayName,
+    required this.roleId,
+    required this.roleName,
+    required this.isActive,
+    required this.hasPassword,
+    required this.createdAt,
+    this.phone,
+    this.lockedUntil,
+    this.extraPermissions = const {},
+  });
+
+  factory UserRecord.fromRow(Map<String, Object?> r, {Set<String> extraPermissions = const {}}) => UserRecord(
+        id: r['id'] as int,
+        username: r['username'] as String,
+        displayName: r['display_name'] as String,
+        roleId: r['role_id'] as int,
+        roleName: r['role_name'] as String,
+        isActive: (r['is_active'] as int) == 1,
+        hasPassword: r['password_hash'] != null,
+        createdAt: DateTime.parse(r['created_at'] as String),
+        phone: r['phone'] as String?,
+        lockedUntil: r['locked_until'] == null ? null : DateTime.parse(r['locked_until'] as String),
+        extraPermissions: extraPermissions,
+      );
+
+  final int id;
+  final String username;
+  final String displayName;
+  final int roleId;
+  final String roleName;
+  final bool isActive;
+  final bool hasPassword;
+  final DateTime createdAt;
+  final String? phone;
+  final DateTime? lockedUntil;
+
+  /// Permissions given to this user on top of those of their role.
+  final Set<String> extraPermissions;
+
+  bool get isLocked => lockedUntil != null && lockedUntil!.isAfter(DateTime.now().toUtc());
+}

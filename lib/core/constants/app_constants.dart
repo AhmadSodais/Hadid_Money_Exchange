@@ -31,6 +31,9 @@ abstract final class AppConstants {
   /// Calendar system: solar (default) | gregorian | lunar.
   static const String prefCalendarType = 'calendar_type';
 
+  /// User id of the last successful login; absent until the first login.
+  static const String prefSignedInUserId = 'signed_in_user_id';
+
   /// App lock (passcode or pattern). Values are salted PBKDF2 hashes.
   static const String prefAppLockEnabled = 'app_lock_enabled';
   static const String prefAppLockMethod = 'app_lock_method';

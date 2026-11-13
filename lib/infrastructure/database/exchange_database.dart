@@ -13,6 +13,8 @@ import 'schema_v6.dart';
 import 'schema_v7.dart';
 import 'schema_v8.dart';
 import 'schema_v9.dart';
+import 'schema_v10.dart';
+import 'schema_v11.dart';
 
 /// A versioned schema migration applied inside a single transaction.
 final class SchemaMigration {
@@ -68,6 +70,17 @@ abstract final class ExchangeDatabase {
       }
     }),
     SchemaMigration(9, 'single_main_cashbox', (txn, seed) => consolidateToSingleCashbox(txn)),
+    SchemaMigration(10, 'user_management', (txn, seed) async {
+      if (!seed) return;
+      for (final sql in schemaV10) {
+        await txn.execute(sql);
+      }
+    }),
+    SchemaMigration(11, 'user_permissions', (txn, seed) async {
+      for (final sql in schemaV11) {
+        await txn.execute(sql);
+      }
+    }),
   ];
 
   static int get latestVersion => migrations.last.version;

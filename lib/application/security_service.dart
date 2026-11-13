@@ -20,26 +20,31 @@ final class SecurityService {
   final LedgerEvents _events;
 
   static const int passwordIterations = 120000;
+  static const int minPasswordLength = 6;
   static const int maxFailedAttempts = 5;
   static const Duration lockoutDuration = Duration(minutes: 5);
   static const int ownerUserId = 1;
 
   Future<Actor> actorFor(int userId) async {
     final rows = await _db.rawQuery('''
-      SELECT u.id, u.display_name, u.is_active, rp.permission_code
-      FROM users u LEFT JOIN role_permissions rp ON rp.role_id = u.role_id
+      SELECT u.display_name, u.is_active, r.name_fa AS role_name
+      FROM users u JOIN roles r ON r.id = u.role_id
       WHERE u.id = ?
     ''', [userId]);
     if (rows.isEmpty || rows.first['is_active'] != 1) {
       throw const AuthorizationError('auth.inactiveUser', 'کاربر فعال نیست.');
     }
+    final grants = await _db.rawQuery('''
+      SELECT rp.permission_code FROM users u JOIN role_permissions rp ON rp.role_id = u.role_id
+      WHERE u.id = ?
+      UNION
+      SELECT permission_code FROM user_permissions WHERE user_id = ?
+    ''', [userId, userId]);
     return Actor(
       userId: userId,
       displayName: rows.first['display_name'] as String,
-      permissions: {
-        for (final r in rows)
-          if (r['permission_code'] != null) r['permission_code'] as String,
-      },
+      roleName: rows.first['role_name'] as String,
+      permissions: {for (final g in grants) g['permission_code'] as String},
     );
   }
 
@@ -51,20 +56,11 @@ final class SecurityService {
 
   /// Updates the name shown in the app and the user's own phone number.
   Future<void> updateProfile(int userId, {required String displayName, String? phone, required Actor actor}) async {
-    if (actor.userId != userId && !actor.can(Permissions.settingsManage)) {
+    if (actor.userId != userId && !actor.can(Permissions.usersManage)) {
       throw const AuthorizationError('auth.denied', 'اجازه ویرایش مشخصات این کاربر را ندارید.');
     }
-    final name = displayName.trim();
-    if (name.isEmpty) {
-      throw const ValidationError('user.name', 'نام کاربری الزامی است.', field: 'displayName');
-    }
-    if (name.length > 60) {
-      throw const ValidationError('user.name', 'نام کاربری حداکثر ۶۰ حرف باشد.', field: 'displayName');
-    }
-    final cleanPhone = phone == null || phone.trim().isEmpty ? null : Decimal.normalizeDigits(phone.trim());
-    if (cleanPhone != null && !RegExp(r'^\+?[0-9 \-]{6,20}$').hasMatch(cleanPhone)) {
-      throw const ValidationError('user.phone', 'شماره تماس معتبر نیست.', field: 'phone');
-    }
+    final name = cleanDisplayName(displayName);
+    final cleanPhone = SecurityService.cleanPhone(phone);
     await _db.transaction((txn) async {
       final rows = await txn.query('users', columns: ['display_name', 'phone'], where: 'id = ?', whereArgs: [userId]);
       if (rows.isEmpty) throw const NotFoundError('user.notFound', 'کاربر پیدا نشد.');
@@ -85,18 +81,44 @@ final class SecurityService {
     _events.notify(LedgerChange.reference);
   }
 
-  Future<void> setPassword(int userId, String password, Actor actor) async {
-    if (actor.userId != userId && !actor.can(Permissions.settingsManage)) {
-      throw const AuthorizationError('auth.denied', 'اجازه تغییر رمز این کاربر را ندارید.');
+  /// Trimmed name shown in the app; throws when empty or longer than 60.
+  static String cleanDisplayName(String displayName) {
+    final name = displayName.trim();
+    if (name.isEmpty) {
+      throw const ValidationError('user.name', 'نام کاربری الزامی است.', field: 'displayName');
     }
-    if (password.length < 6) {
+    if (name.length > 60) {
+      throw const ValidationError('user.name', 'نام کاربری حداکثر ۶۰ حرف باشد.', field: 'displayName');
+    }
+    return name;
+  }
+
+  /// Phone number with Latin digits, or null when blank; throws when invalid.
+  static String? cleanPhone(String? phone) {
+    final clean = phone == null || phone.trim().isEmpty ? null : Decimal.normalizeDigits(phone.trim());
+    if (clean != null && !RegExp(r'^\+?[0-9 \-]{6,20}$').hasMatch(clean)) {
+      throw const ValidationError('user.phone', 'شماره تماس معتبر نیست.', field: 'phone');
+    }
+    return clean;
+  }
+
+  /// Rejects passwords that are too short to set.
+  static void validatePassword(String password) {
+    if (password.length < minPasswordLength) {
       throw const ValidationError('password.short', 'رمز عبور باید حداقل ۶ کاراکتر باشد.',
           field: 'password');
     }
+  }
+
+  Future<void> setPassword(int userId, String password, Actor actor) async {
+    if (actor.userId != userId && !actor.can(Permissions.usersManage)) {
+      throw const AuthorizationError('auth.denied', 'اجازه تغییر رمز این کاربر را ندارید.');
+    }
+    validatePassword(password);
     final salt = AppLockCrypto.newSalt();
-    final hash = await _hash(password, salt, passwordIterations);
+    final hash = await hashPassword(password, salt, passwordIterations);
     await _db.transaction((txn) async {
-      await txn.update('users', {
+      final updated = await txn.update('users', {
         'password_hash': hash,
         'password_salt': salt,
         'password_iterations': passwordIterations,
@@ -104,8 +126,56 @@ final class SecurityService {
         'locked_until': null,
         'updated_at': DateTime.now().toUtc().toIso8601String(),
       }, where: 'id = ?', whereArgs: [userId]);
+      if (updated == 0) throw const NotFoundError('user.notFound', 'کاربر پیدا نشد.');
       await AuditWriter.write(txn,
           actor: actor, action: 'user.passwordChange', entityType: 'user', entityId: '$userId');
+    });
+  }
+
+  /// Changes the signed-in user's own password after checking the current one.
+  Future<void> changeOwnPassword(Actor actor, {required String current, required String next}) async {
+    final rows = await _db.query('users',
+        columns: ['password_hash', 'password_salt', 'password_iterations'],
+        where: 'id = ?',
+        whereArgs: [actor.userId],
+        limit: 1);
+    if (rows.isEmpty) throw const NotFoundError('user.notFound', 'کاربر پیدا نشد.');
+    final u = rows.first;
+    final salt = u['password_salt'] as String?;
+    final stored = u['password_hash'] as String?;
+    if (salt != null && stored != null) {
+      final hash = await hashPassword(current, salt, u['password_iterations'] as int);
+      if (!AppLockCrypto.constantTimeEquals(hash, stored)) {
+        throw const AuthorizationError('auth.invalid', 'رمز عبور فعلی نادرست است.');
+      }
+    }
+    if (current == next) {
+      throw const ValidationError('password.same', 'رمز جدید باید با رمز فعلی فرق داشته باشد.',
+          field: 'password');
+    }
+    await setPassword(actor.userId, next, actor);
+  }
+
+  /// Gives the owner its first username and password. Does nothing once the
+  /// owner has a password.
+  Future<void> ensureOwnerCredentials({required String username, required String password}) async {
+    final rows = await _db.query('users',
+        columns: ['password_hash'], where: 'id = ?', whereArgs: [ownerUserId], limit: 1);
+    if (rows.isEmpty || rows.first['password_hash'] != null) return;
+    final salt = AppLockCrypto.newSalt();
+    final hash = await hashPassword(password, salt, passwordIterations);
+    await _db.transaction((txn) async {
+      await txn.update('users', {
+        'username': username.trim(),
+        'password_hash': hash,
+        'password_salt': salt,
+        'password_iterations': passwordIterations,
+        'failed_attempts': 0,
+        'locked_until': null,
+        'updated_at': DateTime.now().toUtc().toIso8601String(),
+      }, where: 'id = ? AND password_hash IS NULL', whereArgs: [ownerUserId]);
+      await AuditWriter.write(txn,
+          actor: null, action: 'user.passwordChange', entityType: 'user', entityId: '$ownerUserId');
     });
   }
 
@@ -127,7 +197,7 @@ final class SecurityService {
     if (salt == null || stored == null) {
       throw const AuthorizationError('auth.noPassword', 'برای این کاربر رمز تعیین نشده است.');
     }
-    final hash = await _hash(password, salt, u['password_iterations'] as int);
+    final hash = await hashPassword(password, salt, u['password_iterations'] as int);
     if (!AppLockCrypto.constantTimeEquals(hash, stored)) {
       final failures = (u['failed_attempts'] as int) + 1;
       await _db.update('users', {
@@ -152,6 +222,9 @@ final class SecurityService {
     return actor;
   }
 
-  static Future<String> _hash(String secret, String salt, int iterations) =>
+  Future<void> logout(Actor actor) => AuditWriter.write(_db,
+      actor: actor, action: 'user.logout', entityType: 'user', entityId: '${actor.userId}');
+
+  static Future<String> hashPassword(String secret, String salt, int iterations) =>
       Isolate.run(() => AppLockCrypto.hash(secret, salt, iterationCount: iterations));
 }

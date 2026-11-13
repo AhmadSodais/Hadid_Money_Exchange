@@ -41,7 +41,7 @@ void main() {
     );
   });
 
-  test('only the user or a settings manager can change a profile', () async {
+  test('only the user or a user manager can change a profile', () async {
     final other = Actor(userId: 999, displayName: 'c', permissions: Permissions.roleDefaults['cashier']!.toSet());
     await expectLater(
       h.app.security.updateProfile(h.owner.userId, displayName: 'x', actor: other),

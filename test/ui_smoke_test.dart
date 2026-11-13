@@ -32,6 +32,8 @@ import 'package:hadid_exchange/presentation/widgets/daily_balance_dialog.dart';
 import 'package:hadid_exchange/presentation/widgets/settings_kit.dart';
 import 'package:hadid_exchange/presentation/widgets/transaction_detail_dialog.dart';
 import 'package:hadid_exchange/presentation/widgets/transaction_edit_dialog.dart';
+import 'package:hadid_exchange/presentation/widgets/user_dialogs.dart';
+import 'package:hadid_exchange/presentation/widgets/user_management_tables.dart';
 import 'package:provider/provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -285,6 +287,25 @@ void main() {
             isTrue,
             reason: label,
           );
+          if (label == 'کاربران و نقش‌ها') {
+            expect(find.byType(UsersTableCard), findsOneWidget);
+            expect(find.byType(RolesTableCard), findsOneWidget);
+            await tester.tap(find.text('کاربر جدید'));
+            await settle(tester);
+            expect(tester.takeException(), isNull, reason: 'new user dialog');
+            expect(find.byType(UserEditDialog), findsOneWidget);
+            expect(find.byType(RolePermissionSummary), findsOneWidget);
+            Navigator.of(tester.element(find.byType(UserEditDialog))).pop();
+            await settle(tester);
+
+            await tester.tap(find.text('صندوقدار').first);
+            await settle(tester);
+            expect(tester.takeException(), isNull, reason: 'role dialog');
+            expect(find.byType(RoleEditDialog), findsOneWidget);
+            expect(find.text('ثبت معاملات'), findsWidgets);
+            Navigator.of(tester.element(find.byType(RoleEditDialog))).pop();
+            await settle(tester);
+          }
           if (label == 'اطلاعات صرافی') {
             for (final field in [
               'نام صرافی',

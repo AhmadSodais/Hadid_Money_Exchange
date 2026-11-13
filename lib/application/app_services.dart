@@ -13,6 +13,7 @@ import 'posting_service.dart';
 import 'rate_service.dart';
 import 'reconciliation_service.dart';
 import 'security_service.dart';
+import 'user_management_service.dart';
 
 /// Composition root: one database connection and every service built on it.
 final class AppServices {
@@ -60,6 +61,7 @@ final class AppServices {
   late LedgerQueries queries;
   late ReconciliationService reconciliation;
   late SecurityService security;
+  late UserManagementService users;
   late BackupService backups;
   late LegacyMigrationService legacy;
   late DataTransferService transfer;
@@ -76,6 +78,7 @@ final class AppServices {
     queries = LedgerQueries(db);
     reconciliation = ReconciliationService(db, posting, events);
     security = SecurityService(db, events);
+    users = UserManagementService(db, security, events);
   }
 
   Future<void> close() async {

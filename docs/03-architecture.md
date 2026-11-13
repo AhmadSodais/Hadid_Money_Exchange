@@ -36,7 +36,10 @@ flowchart TD
 ## Session and security
 
 - `SecurityService` stores salted PBKDF2-HMAC-SHA256 hashes (120,000 iterations), locks out for 5 minutes after repeated failures, and builds an `Actor` with role permissions.
-- The app currently runs as the single owner account (user id 1) with an app lock (passcode/password, idle lock after 10 minutes, manual lock). The role and permission tables already support staff accounts; see the business decisions document.
+- Every launch opens the login page; everyone signs in with their own username and password (logins are not remembered). The sidebar user menu and Settings → «حساب کاربری» offer «ورود با کاربر دیگر» (back to the login page at once) and «خروج از حساب» (after confirmation). The owner account (user id 1) is created on first launch. The optional app lock (Settings → «امنیت برنامه»: passcode/pattern, idle lock after 10 minutes, manual lock from the sidebar user menu) protects an open session.
+- A user's permissions are those of their role plus extra permissions granted to that user alone (`user_permissions`), chosen in the user dialog under «دسترسی بیشتر برای این کاربر».
+- `UserManagementService` (Settings → «کاربران و نقش‌ها», permission `users.manage`) creates and edits staff accounts, assigns one role per user, activates or deactivates accounts, sets new passwords, and lifts lockouts. It also creates, renames, and deletes custom roles and edits the permissions of every role. To prevent lockout: the owner always keeps the admin role and stays active, the admin role always holds every permission, built-in roles cannot be deleted, a role in use cannot be deleted, and nobody can change their own role, deactivate themselves, or remove `users.manage` from their own role. Every change is audited and refreshes the signed-in user's permissions immediately.
+- Each user can change their own password (current password required) in Settings → «حساب کاربری».
 - The legacy MAC-address allow-list, the trial lock, the hardcoded passwords, and the "911" bypass are removed.
 
 ## Folder map
@@ -67,4 +70,4 @@ test/
 | `/reconciliation` | Daily count, difference, adjustment, close, reopen | `reconciliation.perform` |
 | `/reports` | Position, daily, customer balances, exchange activity, trial balance, income/expense, general ledger, reconciliation history | `reports.view` |
 | `/rates` | Rate board and history | – (editing: `rates.manage`) |
-| `/settings` | Posting policies, opening cash, currencies, backup/restore, legacy import, app lock, appearance, audit log, integrity check | per card |
+| `/settings` | Posting policies, opening cash, currencies, users and roles (`users.manage`), backup/restore, legacy import, app lock, appearance, audit log, integrity check, own account and password | per card |

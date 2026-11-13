@@ -18,10 +18,9 @@ import '../widgets/settings_kit.dart';
 import '../widgets/transaction_detail_dialog.dart';
 import '../widgets/workbench_kit.dart';
 
-enum _CashKind { receipt, payment, expense }
+enum _CashKind { receipt, payment }
 
-/// رسید (cash received from a customer), برد (cash paid to a customer), and
-/// operating expenses paid from a drawer.
+/// رسید (cash received from a customer) and برد (cash paid to a customer).
 class CashTransactionPage extends StatefulWidget {
   const CashTransactionPage({super.key});
 
@@ -89,10 +88,7 @@ class _CashTransactionPageState extends State<CashTransactionPage> with Revision
   String get _title => switch (_kind) {
         _CashKind.receipt => 'رسید',
         _CashKind.payment => 'برد',
-        _CashKind.expense => 'مصرف',
       };
-
-  bool get _needsCustomer => _kind != _CashKind.expense;
 
   int? get _minor {
     final c = _currency;
@@ -114,19 +110,15 @@ class _CashTransactionPageState extends State<CashTransactionPage> with Revision
       return;
     }
     final description = _description.text.trim();
-    if (_needsCustomer && _customer == null) {
+    final customer = _customer;
+    if (customer == null) {
       GfToast.error(context, 'مشتری را انتخاب کنید.');
-      return;
-    }
-    if (_kind == _CashKind.expense && description.isEmpty) {
-      GfToast.error(context, 'شرح مصرف الزامی است.');
       return;
     }
 
     final what = switch (_kind) {
-      _CashKind.receipt => 'دریافت ${MoneyFormat.withName(minor, currency)} نقد از ${_customer!.name}',
-      _CashKind.payment => 'پرداخت ${MoneyFormat.withName(minor, currency)} نقد به ${_customer!.name}',
-      _CashKind.expense => 'پرداخت مصرف ${MoneyFormat.withName(minor, currency)} — $description',
+      _CashKind.receipt => 'دریافت ${MoneyFormat.withName(minor, currency)} نقد از ${customer.name}',
+      _CashKind.payment => 'پرداخت ${MoneyFormat.withName(minor, currency)} نقد به ${customer.name}',
     };
     final ok = await GfConfirmDialog.show(
       context,
@@ -143,7 +135,7 @@ class _CashTransactionPageState extends State<CashTransactionPage> with Revision
           idempotencyKey: _key,
           effectiveDate: _date,
           description: description.isEmpty ? null : description,
-          customerId: _customer!.id,
+          customerId: customer.id,
           drawerId: drawer,
           currency: currency.code,
           amountMinor: minor,
@@ -152,15 +144,7 @@ class _CashTransactionPageState extends State<CashTransactionPage> with Revision
           idempotencyKey: _key,
           effectiveDate: _date,
           description: description.isEmpty ? null : description,
-          customerId: _customer!.id,
-          drawerId: drawer,
-          currency: currency.code,
-          amountMinor: minor,
-        ),
-      _CashKind.expense => ExpenseCommand(
-          idempotencyKey: _key,
-          effectiveDate: _date,
-          description: description,
+          customerId: customer.id,
           drawerId: drawer,
           currency: currency.code,
           amountMinor: minor,
@@ -199,11 +183,10 @@ class _CashTransactionPageState extends State<CashTransactionPage> with Revision
     final date = BusinessDateField(value: _date, onChanged: (d) => setState(() => _date = d));
     return WorkbenchSection(
       step: 1,
-      title: _needsCustomer ? 'مشتری و صندوق اصلی' : 'صندوق اصلی و تاریخ',
+      title: 'مشتری و صندوق اصلی',
       subtitle: switch (_kind) {
         _CashKind.receipt => 'نقد از کدام مشتری دریافت و به صندوق اصلی مشترک اضافه می‌شود؟',
         _CashKind.payment => 'نقد به کدام مشتری از صندوق اصلی مشترک پرداخت می‌شود؟ (حداکثر تا موجودی کل صندوق)',
-        _CashKind.expense => 'مصرف از صندوق اصلی مشترک پرداخت می‌شود؟ (حداکثر تا موجودی کل صندوق)',
       },
       padding: m.cardPadding,
       child: Column(
@@ -211,19 +194,17 @@ class _CashTransactionPageState extends State<CashTransactionPage> with Revision
         children: [
           WorkbenchPartyFields(
             gap: m.fieldGap,
-            customer: _needsCustomer
-                ? CustomerPickerField(
-                    selected: _customer,
-                    onSelected: (c) {
-                      setState(() => _customer = c);
-                      reload();
-                    },
-                  )
-                : null,
+            customer: CustomerPickerField(
+              selected: _customer,
+              onSelected: (c) {
+                setState(() => _customer = c);
+                reload();
+              },
+            ),
             drawer: drawer,
             date: date,
           ),
-          if (_needsCustomer && _customer != null) ...[
+          if (_customer != null) ...[
             SizedBox(height: m.fieldGap),
             Wrap(
               spacing: 8,
@@ -253,7 +234,7 @@ class _CashTransactionPageState extends State<CashTransactionPage> with Revision
     return WorkbenchSection(
       step: 2,
       title: 'مبلغ و شرح',
-      subtitle: _kind == _CashKind.expense ? 'برای مصرف، نوشتن شرح الزامی است.' : 'شرح برای رسید و برد اختیاری است.',
+      subtitle: 'شرح برای رسید و برد اختیاری است.',
       padding: m.cardPadding,
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -269,9 +250,7 @@ class _CashTransactionPageState extends State<CashTransactionPage> with Revision
           ),
           SizedBox(height: m.fieldGap),
           GfTextField(
-            label: _kind == _CashKind.expense ? 'شرح مصرف' : 'شرح (اختیاری)',
-            hint: _kind == _CashKind.expense ? 'مثلاً کرایه دفتر، برق، معاش…' : null,
-            required: _kind == _CashKind.expense,
+            label: 'شرح (اختیاری)',
             controller: _description,
             onChanged: (_) => setState(() {}),
             minLines: 2,
@@ -287,21 +266,16 @@ class _CashTransactionPageState extends State<CashTransactionPage> with Revision
   Widget _summary(AppSession s) {
     final currency = _currency;
     final minor = _minor;
+    final customer = _customer;
     final incoming = _kind == _CashKind.receipt;
-    final ready = currency != null &&
-        _drawerId != null &&
-        minor != null &&
-        (!_needsCustomer || _customer != null) &&
-        (_kind != _CashKind.expense || _description.text.trim().isNotEmpty);
+    final ready = currency != null && _drawerId != null && minor != null && customer != null;
 
     final children = <Widget>[];
-    final placeholder = currency == null || minor == null || (_needsCustomer && _customer == null);
-    if (currency == null || minor == null || (_needsCustomer && _customer == null)) {
+    final placeholder = currency == null || minor == null || customer == null;
+    if (placeholder) {
       children.add(WorkbenchHint(
         icon: Icons.receipt_long_outlined,
-        text: _needsCustomer
-            ? 'مشتری، ارز و مبلغ را وارد کنید تا اثر $_title بر صندوق و حساب مشتری این‌جا نمایش داده شود.'
-            : 'ارز و مبلغ را وارد کنید تا اثر مصرف بر صندوق این‌جا نمایش داده شود.',
+        text: 'مشتری، ارز و مبلغ را وارد کنید تا اثر $_title بر صندوق و حساب مشتری این‌جا نمایش داده شود.',
       ));
     } else {
       final cash = _cash[currency.code] ?? 0;
@@ -310,11 +284,7 @@ class _CashTransactionPageState extends State<CashTransactionPage> with Revision
       for (final b in _balances) {
         if (b.currency == currency.code) position = b.positionMinor;
       }
-      final positionAfter = switch (_kind) {
-        _CashKind.receipt => position + minor,
-        _CashKind.payment => position - minor,
-        _CashKind.expense => position,
-      };
+      final positionAfter = incoming ? position + minor : position - minor;
       String? drawerName;
       for (final d in s.activeDrawers) {
         if (d.id == _drawerId) drawerName = d.nameFa;
@@ -323,11 +293,7 @@ class _CashTransactionPageState extends State<CashTransactionPage> with Revision
       children.addAll([
         WorkbenchFlowLine(
           incoming: incoming,
-          label: switch (_kind) {
-            _CashKind.receipt => 'دریافت نقد از ${_customer!.name}',
-            _CashKind.payment => 'پرداخت نقد به ${_customer!.name}',
-            _CashKind.expense => 'پرداخت مصرف از صندوق',
-          },
+          label: incoming ? 'دریافت نقد از ${customer.name}' : 'پرداخت نقد به ${customer.name}',
           amount: MoneyFormat.withName(minor, currency),
           hint: _description.text.trim().isEmpty ? null : _description.text.trim(),
           amountColor: cashAfter < 0 ? AppColors.error : null,
@@ -347,34 +313,23 @@ class _CashTransactionPageState extends State<CashTransactionPage> with Revision
             'این برداشت نمی‌تواند از موجودی فعلی صندوق اصلی مشترک بیشتر باشد؛ مبلغ را تا سقف موجودی صندوق کم کنید.',
             tone: BannerTone.error,
           ),
-        if (_needsCustomer)
-          WorkbenchBalanceChange(
-            icon: Icons.account_balance_wallet_outlined,
-            label: 'حساب ${_customer!.name} — ${currency.nameFa}',
-            before: MoneyFormat.position(position, currency),
-            after: MoneyFormat.position(positionAfter, currency),
-            afterColor: positionAfter < 0 ? AppColors.error : AppColors.success,
-          ),
+        WorkbenchBalanceChange(
+          icon: Icons.account_balance_wallet_outlined,
+          label: 'حساب ${customer.name} — ${currency.nameFa}',
+          before: MoneyFormat.position(position, currency),
+          after: MoneyFormat.position(positionAfter, currency),
+          afterColor: positionAfter < 0 ? AppColors.error : AppColors.success,
+        ),
       ]);
     }
 
     return WorkbenchSummaryPanel(
-      icon: switch (_kind) {
-        _CashKind.receipt => Icons.south_west_rounded,
-        _CashKind.payment => Icons.north_east_rounded,
-        _CashKind.expense => Icons.receipt_long_outlined,
-      },
+      icon: incoming ? Icons.south_west_rounded : Icons.north_east_rounded,
       title: 'خلاصه $_title',
-      subtitle: switch (_kind) {
-        _CashKind.receipt => 'نقد وارد صندوق و به طلب مشتری افزوده می‌شود',
-        _CashKind.payment => 'نقد از صندوق خارج و از طلب مشتری کم می‌شود',
-        _CashKind.expense => 'نقد از صندوق خارج و به‌عنوان مصرف ثبت می‌شود',
-      },
-      accent: switch (_kind) {
-        _CashKind.receipt => AppColors.success,
-        _CashKind.payment => AppColors.info,
-        _CashKind.expense => AppColors.warning,
-      },
+      subtitle: incoming
+          ? 'نقد وارد صندوق و به طلب مشتری افزوده می‌شود'
+          : 'نقد از صندوق خارج و از طلب مشتری کم می‌شود',
+      accent: incoming ? AppColors.success : AppColors.info,
       height: 600,
       centerChildren: placeholder,
       footer: Column(
@@ -426,8 +381,8 @@ class _CashTransactionPageState extends State<CashTransactionPage> with Revision
   Widget build(BuildContext context) {
     final s = context.watch<AppSession>();
     return PageScaffold(
-      title: 'رسید، برد و مصرف',
-      subtitle: 'دریافت و پرداخت نقد با مشتریان و پرداخت مصارف صرافی از صندوق',
+      title: 'رسید و برد',
+      subtitle: 'دریافت و پرداخت نقد با مشتریان از صندوق اصلی مشترک',
       body: WorkbenchLayout(
         main: (m) => [
           WorkbenchModeSelector<_CashKind>(
@@ -448,13 +403,6 @@ class _CashTransactionPageState extends State<CashTransactionPage> with Revision
                 'پرداخت نقد به مشتری؛ از طلب مشتری کم می‌شود.',
                 Icons.north_east_rounded,
                 color: AppColors.info,
-              ),
-              WorkbenchModeOption(
-                _CashKind.expense,
-                'مصرف',
-                'پرداخت هزینه‌های صرافی (کرایه، معاش…) از صندوق.',
-                Icons.receipt_long_outlined,
-                color: AppColors.warning,
               ),
             ],
           ),

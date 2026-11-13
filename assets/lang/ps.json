@@ -1835,6 +1835,21 @@
     "copyPhone": "شمېره کاپي",
     "phoneCopied": "د تلیفون شمېره کاپي شوه"
   },
+  "login": {
+    "badge": "خوندي ننوتل",
+    "title": "ښه راغلاست",
+    "message": "د پروګرام د پرانیستلو لپاره خپل کارن نوم او پاسورډ ولیکئ.",
+    "sectionTitle": "حساب ته ننوتل",
+    "username": "کارن نوم",
+    "usernameHint": "کارن نوم ولیکئ",
+    "password": "پاسورډ",
+    "passwordHint": "پاسورډ ولیکئ",
+    "showPassword": "پاسورډ ښکاره کړئ",
+    "hidePassword": "پاسورډ پټ کړئ",
+    "submit": "ننوتل",
+    "required": "کارن نوم او پاسورډ ولیکئ.",
+    "failed": "ننوتل ونه شول. بیا هڅه وکړئ."
+  },
   "drawer": {
     "productDetails": "د محصول ناقصات",
     "stockMovements": "د زېرمې حرکتونه"

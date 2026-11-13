@@ -21,6 +21,7 @@ import '../format/money_format.dart';
 import '../providers/app_settings_provider.dart';
 import '../session/app_session.dart';
 import '../widgets/app_shell.dart';
+import '../widgets/currency_conversion_dialog.dart';
 import '../widgets/exchange_ui.dart';
 import '../widgets/transaction_actions.dart';
 import '../widgets/transaction_detail_dialog.dart';
@@ -62,17 +63,17 @@ class _CustomerStatementPageState extends State<CustomerStatementPage> with Revi
   /// deals and deleted deals are grouped under [_TypeFilter.changed].
   List<PostedTransaction> _visible(AppSession s) {
     final history = _typeFilter == _TypeFilter.changed;
-    final types = _typeFilter.types;
     final query = _search.text.trim().toLowerCase();
     bool currencyMatches(String? code) => code != null && (s.currency(code)?.nameFa.contains(query) ?? false);
     return [
       for (final t in _txs)
         if (t.isActive != history &&
             (_currencyCode == null || t.sourceCurrency == _currencyCode || t.destCurrency == _currencyCode) &&
-            (types == null || types.contains(t.type)) &&
+            _typeFilter.matches(t) &&
             (query.isEmpty ||
                 t.referenceNo.toLowerCase().contains(query) ||
                 t.type.labelFa.contains(query) ||
+                (_isConversion(t) && 'تبدیل ارز'.contains(query)) ||
                 (t.description?.toLowerCase().contains(query) ?? false) ||
                 currencyMatches(t.sourceCurrency) ||
                 currencyMatches(t.destCurrency)))
@@ -133,13 +134,17 @@ class _CustomerStatementPageState extends State<CustomerStatementPage> with Revi
 
   List<Widget> _row(PostedTransaction t, AppSession s) {
     final sides = _sides(t);
-    final (String, Color)? tag = t.wasEdited
+    final (String, Color)? status = t.wasEdited
         ? ('نسخه قبل از ویرایش', AppColors.warning)
         : !t.isActive
             ? ('حذف‌شده', AppColors.error)
             : t.replacesTransactionId != null
                 ? ('ویرایش‌شده', AppColors.primary)
                 : null;
+    final tags = [
+      if (_isConversion(t)) ('تبدیل ارز', AppColors.info),
+      ?status,
+    ];
     final description = Text(
       (t.description?.trim().isNotEmpty ?? false) ? t.description!.trim() : '—',
       maxLines: 2,
@@ -158,11 +163,13 @@ class _CustomerStatementPageState extends State<CustomerStatementPage> with Revi
         style: AppTypography.body.copyWith(color: t.isExchange ? AppColors.textPrimary : AppColors.textMuted),
       ),
       const SizedBox.shrink(),
-      if (tag case (final label, final color))
+      if (tags.isNotEmpty)
         Row(
           children: [
-            _StatusTag(label, color),
-            const SizedBox(width: 6),
+            for (final (label, color) in tags) ...[
+              _StatusTag(label, color),
+              const SizedBox(width: 6),
+            ],
             Expanded(child: description),
           ],
         )
@@ -208,6 +215,7 @@ class _CustomerStatementPageState extends State<CustomerStatementPage> with Revi
     }
     final customer = _customer;
     final canOpening = s.can(Permissions.openingBalancesPost);
+    final canConvert = s.can(Permissions.transactionsPost);
     final txs = _visible(s);
     final changedCount = _txs.where((t) => !t.isActive).length;
     final filtered =
@@ -235,6 +243,17 @@ class _CustomerStatementPageState extends State<CustomerStatementPage> with Revi
             reload();
           },
         ),
+        if (customer != null && !customer.isWalkIn && canConvert)
+          GfSecondaryButton(
+            label: 'تبدیل ارز',
+            icon: Icons.currency_exchange_rounded,
+            onPressed: () => CurrencyConversionDialog.show(
+              context,
+              customer: customer,
+              balances: _balances,
+              initialFrom: _currencyCode,
+            ),
+          ),
         if (customer != null && !customer.isWalkIn && canOpening)
           GfSecondaryButton(
             label: 'بیلانس افتتاحیه',
@@ -371,12 +390,23 @@ class _CustomerStatementPageState extends State<CustomerStatementPage> with Revi
 /// Actions offered by the ⋮ menu at the end of each transaction row.
 enum _RowAction { details, edit, delete }
 
+/// A buy/sell settled on the customer's account on both sides: the
+/// customer converted part of their balance into another currency.
+bool _isConversion(PostedTransaction t) =>
+    t.isExchange &&
+    t.sourceSettlement == Settlement.customer.name &&
+    t.destSettlement == Settlement.customer.name;
+
 enum _TypeFilter {
   all('همه معاملات', 'همه انواع معامله در این ارز', Icons.list_alt_rounded, null),
   receipt('رسید', 'پول دریافت‌شده از مشتری', Icons.south_west_rounded, {TransactionType.receipt}),
   payment('برد', 'پول پرداخت‌شده به مشتری', Icons.north_east_rounded, {TransactionType.payment}),
   buy('خرید', 'خرید ارز از مشتری', Icons.shopping_cart_outlined, {TransactionType.buy}),
   sell('فروش', 'فروش ارز به مشتری', Icons.sell_outlined, {TransactionType.sell}),
+  conversion('تبدیل ارز', 'تبدیل مانده حساب مشتری از یک ارز به ارز دیگر', Icons.currency_exchange_rounded, {
+    TransactionType.buy,
+    TransactionType.sell,
+  }),
   other('سایر', 'بیلانس افتتاحیه و اصلاح حساب', Icons.more_horiz_rounded, {
     TransactionType.openingCustomer,
     TransactionType.customerAdjustment,
@@ -389,6 +419,13 @@ enum _TypeFilter {
   final String hint;
   final IconData icon;
   final Set<TransactionType>? types;
+
+  bool matches(PostedTransaction t) => switch (this) {
+        all || changed => true,
+        conversion => _isConversion(t),
+        buy || sell => types!.contains(t.type) && !_isConversion(t),
+        _ => types!.contains(t.type),
+      };
 }
 
 typedef _Money = ({int minor, String? code});

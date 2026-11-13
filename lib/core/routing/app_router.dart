@@ -8,6 +8,7 @@ import '../../presentation/pages/customer_statement_page.dart';
 import '../../presentation/pages/customers_page.dart';
 import '../../presentation/pages/dashboard_page.dart';
 import '../../presentation/pages/exchange_page.dart';
+import '../../presentation/pages/expenses_page.dart';
 import '../../presentation/pages/journal_page.dart';
 import '../../presentation/pages/rates_page.dart';
 import '../../presentation/pages/reconciliation_page.dart';
@@ -21,6 +22,7 @@ import 'app_page_transitions.dart';
 const Map<String, String> _routePermissions = {
   AppRoutes.exchange: Permissions.transactionsPost,
   AppRoutes.cash: Permissions.transactionsPost,
+  AppRoutes.expenses: Permissions.transactionsPost,
   AppRoutes.journal: Permissions.reportsView,
   AppRoutes.reconciliation: Permissions.reconciliationPerform,
   AppRoutes.reports: Permissions.reportsView,
@@ -54,6 +56,10 @@ GoRouter createAppRouter({Listenable? refreshListenable}) {
           GoRoute(
             path: AppRoutes.cash,
             pageBuilder: (context, state) => page(state, const CashTransactionPage()),
+          ),
+          GoRoute(
+            path: AppRoutes.expenses,
+            pageBuilder: (context, state) => page(state, const ExpensesPage()),
           ),
           GoRoute(
             path: AppRoutes.customers,

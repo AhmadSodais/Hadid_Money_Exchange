@@ -10,9 +10,9 @@ import 'package:persian_datetime_picker/persian_datetime_picker.dart';
 import 'package:provider/provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'application/app_services.dart';
-import 'application/security_service.dart';
 import 'core/constants/app_constants.dart';
 import 'core/routing/app_router.dart';
+import 'core/security/authorized_login.dart';
 import 'core/snackbar/snackbar_viewmodel.dart';
 import 'core/theme/app_colors.dart';
 import 'core/theme/app_theme.dart';
@@ -26,10 +26,13 @@ import 'core/widgets/gf_scroll_behavior.dart';
 import 'core/widgets/gf_shamsi_date_field.dart';
 import 'core/widgets/gf_snackbar.dart';
 import 'core/widgets/gf_toast.dart';
+import 'domain/security/permissions.dart';
+import 'presentation/pages/login_page.dart';
 import 'presentation/providers/app_lock_provider.dart';
 import 'presentation/providers/app_settings_provider.dart';
 import 'presentation/providers/device_authorization_provider.dart';
 import 'presentation/session/app_session.dart';
+import 'presentation/session/sign_out.dart';
 import 'presentation/widgets/app_lock_gate.dart';
 import 'presentation/widgets/device_auth_gate.dart';
 
@@ -80,24 +83,31 @@ Future<void> main() async {
   final prefs = await SharedPreferences.getInstance();
   await prefs.remove('locale');
   AppCalendar.apply(AppCalendarType.solar);
-  AppSession? session;
+  AppServices? services;
   String? startupError;
   String? startupWarning;
   try {
     final support = await getApplicationSupportDirectory();
-    final services = await AppServices.open(
+    final opened = await AppServices.open(
       databasePath: p.join(support.path, AppConstants.dataFolderName, 'hadid_exchange.db'),
       backupDirectory: p.join(support.path, AppConstants.backupFolderName),
       excelExportDirectory: p.join(support.path, AppConstants.excelExportFolderName),
     );
     try {
-      await services.backups.autoBackupIfDue();
+      await opened.backups.autoBackupIfDue();
     } catch (e, st) {
       startupWarning = 'پشتیبان خودکار انجام نشد: $e';
       debugPrint('Auto backup failed: $e\n$st');
     }
-    session = await AppSession.start(services, SecurityService.ownerUserId);
-    _scheduleAutoExcelExport(services);
+    await opened.security.ensureOwnerCredentials(
+      username: AuthorizedLogin.ownerUsername,
+      password: AuthorizedLogin.ownerPassword,
+    );
+    // Every launch asks for a username and password; logins are no longer
+    // remembered between launches.
+    await prefs.remove(AppConstants.prefSignedInUserId);
+    _scheduleAutoExcelExport(opened);
+    services = opened;
   } catch (e, st) {
     startupError = e.toString();
     debugPrint('Database init failed: $e\n$st');
@@ -115,7 +125,6 @@ Future<void> main() async {
           ChangeNotifierProvider(create: (_) => DeviceAuthorizationProvider(), lazy: false),
           ChangeNotifierProvider(create: (_) => AppSettingsProvider(prefs)),
           ChangeNotifierProvider(create: (_) => AppLockProvider(prefs)),
-          if (session != null) ChangeNotifierProvider.value(value: session),
           ChangeNotifierProvider(
             create: (_) {
               final vm = SnackbarViewModel();
@@ -124,8 +133,8 @@ Future<void> main() async {
             },
           ),
         ],
-        child: HadidExchangeApp(
-          router: session == null ? null : createAppRouter(),
+        child: _AppRoot(
+          services: services,
           startupError: startupError,
           startupWarning: startupWarning,
         ),
@@ -134,12 +143,91 @@ Future<void> main() async {
   );
 }
 
-class HadidExchangeApp extends StatelessWidget {
-  const HadidExchangeApp({super.key, required this.router, this.startupError, this.startupWarning});
+/// Shows the login page at every launch and after signing out, then the app
+/// as the user who signed in.
+class _AppRoot extends StatefulWidget {
+  const _AppRoot({
+    required this.services,
+    this.startupError,
+    this.startupWarning,
+  });
 
   /// Null when the database could not be opened; only the error screen is shown.
-  final GoRouter? router;
+  final AppServices? services;
   final String? startupError;
+  final String? startupWarning;
+
+  @override
+  State<_AppRoot> createState() => _AppRootState();
+}
+
+class _AppRootState extends State<_AppRoot> {
+  AppSession? _session;
+  GoRouter? _router;
+  late String? _startupWarning = widget.startupWarning;
+  late final SignOut _signOutAction = SignOut(_signOut);
+
+  Future<void> _signOut() async {
+    final session = _session;
+    final router = _router;
+    if (session == null) return;
+    try {
+      await session.services.security.logout(session.actor);
+    } catch (e, st) {
+      debugPrint('Logout audit failed: $e\n$st');
+    }
+    if (!mounted) return;
+    setState(() {
+      _session = null;
+      _router = null;
+      _startupWarning = null;
+    });
+    // The outgoing app still holds both until this frame has unmounted it.
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      router?.dispose();
+      session.dispose();
+    });
+  }
+
+  Future<void> _signIn(Actor actor) async {
+    final session = await AppSession.start(widget.services!, actor.userId);
+    if (!mounted) {
+      session.dispose();
+      return;
+    }
+    setState(() {
+      _session = session;
+      _router = createAppRouter();
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final services = widget.services;
+    final session = _session;
+    if (services == null) {
+      return HadidExchangeApp(home: _StartupErrorScreen(error: widget.startupError ?? ''));
+    }
+    if (session == null) {
+      return HadidExchangeApp(home: LoginPage(security: services.security, onSignedIn: _signIn));
+    }
+    return MultiProvider(
+      providers: [
+        ChangeNotifierProvider.value(value: session),
+        Provider.value(value: _signOutAction),
+      ],
+      child: HadidExchangeApp(router: _router, startupWarning: _startupWarning),
+    );
+  }
+}
+
+class HadidExchangeApp extends StatelessWidget {
+  const HadidExchangeApp({super.key, this.router, this.home, this.startupWarning})
+      : assert(router != null || home != null);
+
+  /// The signed-in app. When null, [home] is shown on its own (login or error).
+  final GoRouter? router;
+  final Widget? home;
   final String? startupWarning;
 
   @override
@@ -166,23 +254,24 @@ class HadidExchangeApp extends StatelessWidget {
     final theme = AppLightTheme.lightForLanguage(langCode);
     final darkTheme = AppDarkTheme.darkForLanguage(langCode);
 
+    final router = this.router;
     if (router == null) {
       return MaterialApp(
         title: AppConstants.appName,
         debugShowCheckedModeBanner: false,
+        scrollBehavior: const GfScrollBehavior(),
         theme: theme,
         darkTheme: darkTheme,
         themeMode: variant.themeMode,
+        themeAnimationDuration: Duration.zero,
         localizationsDelegates: delegates,
         supportedLocales: context.supportedLocales,
         locale: context.locale,
-        builder: (context, child) => GfScaleHost(
-          child: DeviceAuthGate(
-            frame: (screen) => GfSnackbarHost(child: screen),
-            child: child ?? const SizedBox.shrink(),
-          ),
+        builder: (context, child) => _frame(
+          context,
+          (themed) => themed(child ?? const SizedBox.shrink()),
         ),
-        home: _StartupErrorScreen(error: startupError ?? ''),
+        home: home,
       );
     }
 
@@ -198,62 +287,69 @@ class HadidExchangeApp extends StatelessWidget {
       supportedLocales: context.supportedLocales,
       locale: context.locale,
       routerConfig: router,
-      builder: (context, child) {
-        final localeCode = context.locale.languageCode;
-        final brightness = Theme.of(context).brightness;
-        AppColors.applyBrightness(brightness);
-        WindowTitleBar.sync(
-          background: AppColors.background,
-          foreground: AppColors.textPrimary,
-          brightness: brightness,
-        );
-        AppTypography.applyLanguage(localeCode);
-        final family = AppTypography.fontFamilyByLanguage(localeCode);
-
-        ThemeData withAppFont(ThemeData base) {
-          final textTheme = base.textTheme.apply(fontFamily: family);
-          final primaryTextTheme = base.primaryTextTheme.apply(fontFamily: family);
-          final body = AppTypography.body.copyWith(fontFamily: family);
-          final label = AppTypography.label.copyWith(fontFamily: family);
-          final caption = AppTypography.caption.copyWith(fontFamily: family);
-          return base.copyWith(
-            textTheme: textTheme,
-            primaryTextTheme: primaryTextTheme,
-            inputDecorationTheme: base.inputDecorationTheme.copyWith(
-              hintStyle: (base.inputDecorationTheme.hintStyle ?? body).copyWith(fontFamily: family),
-              labelStyle: (base.inputDecorationTheme.labelStyle ?? label).copyWith(fontFamily: family),
-              errorStyle: (base.inputDecorationTheme.errorStyle ?? caption).copyWith(fontFamily: family),
-              helperStyle: caption.copyWith(fontFamily: family),
-              floatingLabelStyle: label.copyWith(fontFamily: family),
-              prefixStyle: body.copyWith(fontFamily: family),
-              suffixStyle: body.copyWith(fontFamily: family),
-              counterStyle: caption.copyWith(fontFamily: family),
-            ),
-          );
-        }
-
-        Widget themed(Widget content) => Theme(
-              data: withAppFont(Theme.of(context)),
-              child: DefaultTextStyle.merge(
-                style: TextStyle(fontFamily: family, color: AppColors.textPrimary),
-                child: GfSnackbarHost(child: content),
-              ),
-            );
-
-        return GfScaleHost(
-          child: DeviceAuthGate(
-            frame: themed,
-            child: AppLockGate(
-              child: themed(
-                _StartupNotice(
-                  warning: startupWarning,
-                  child: child ?? const SizedBox.shrink(),
-                ),
-              ),
+      builder: (context, child) => _frame(
+        context,
+        (themed) => AppLockGate(
+          child: themed(
+            _StartupNotice(
+              warning: startupWarning,
+              child: child ?? const SizedBox.shrink(),
             ),
           ),
+        ),
+      ),
+    );
+  }
+
+  /// Applies the app font, colors, and window chrome, and blocks
+  /// unauthorized devices. [content] receives the wrapper for themed screens.
+  Widget _frame(BuildContext context, Widget Function(Widget Function(Widget) themed) content) {
+    final localeCode = context.locale.languageCode;
+    final brightness = Theme.of(context).brightness;
+    AppColors.applyBrightness(brightness);
+    WindowTitleBar.sync(
+      background: AppColors.background,
+      foreground: AppColors.textPrimary,
+      brightness: brightness,
+    );
+    AppTypography.applyLanguage(localeCode);
+    final family = AppTypography.fontFamilyByLanguage(localeCode);
+
+    ThemeData withAppFont(ThemeData base) {
+      final textTheme = base.textTheme.apply(fontFamily: family);
+      final primaryTextTheme = base.primaryTextTheme.apply(fontFamily: family);
+      final body = AppTypography.body.copyWith(fontFamily: family);
+      final label = AppTypography.label.copyWith(fontFamily: family);
+      final caption = AppTypography.caption.copyWith(fontFamily: family);
+      return base.copyWith(
+        textTheme: textTheme,
+        primaryTextTheme: primaryTextTheme,
+        inputDecorationTheme: base.inputDecorationTheme.copyWith(
+          hintStyle: (base.inputDecorationTheme.hintStyle ?? body).copyWith(fontFamily: family),
+          labelStyle: (base.inputDecorationTheme.labelStyle ?? label).copyWith(fontFamily: family),
+          errorStyle: (base.inputDecorationTheme.errorStyle ?? caption).copyWith(fontFamily: family),
+          helperStyle: caption.copyWith(fontFamily: family),
+          floatingLabelStyle: label.copyWith(fontFamily: family),
+          prefixStyle: body.copyWith(fontFamily: family),
+          suffixStyle: body.copyWith(fontFamily: family),
+          counterStyle: caption.copyWith(fontFamily: family),
+        ),
+      );
+    }
+
+    Widget themed(Widget screen) => Theme(
+          data: withAppFont(Theme.of(context)),
+          child: DefaultTextStyle.merge(
+            style: TextStyle(fontFamily: family, color: AppColors.textPrimary),
+            child: GfSnackbarHost(child: screen),
+          ),
         );
-      },
+
+    return GfScaleHost(
+      child: DeviceAuthGate(
+        frame: themed,
+        child: content(themed),
+      ),
     );
   }
 }

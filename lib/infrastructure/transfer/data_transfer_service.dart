@@ -52,6 +52,7 @@ final class DataTransferService {
     'permissions',
     'role_permissions',
     'users',
+    'user_permissions',
     'customers',
     'cash_drawers',
     'accounts',
@@ -271,6 +272,10 @@ final class DataTransferService {
               'description_fa': perm.value,
             }, conflictAlgorithm: ConflictAlgorithm.ignore);
           }
+          await txn.rawInsert('''
+            INSERT OR IGNORE INTO role_permissions (role_id, permission_code)
+            SELECT r.id, p.code FROM roles r, permissions p WHERE r.code = ?
+          ''', [Permissions.adminRole]);
         });
       } on DatabaseException catch (e) {
         throw ValidationError('import.references', 'ارجاعات داخل فایل اکسل با هم سازگار نیستند: $e');
@@ -426,14 +431,17 @@ final class DataTransferService {
   // ------------------------------------------------------------------- clear
 
   /// Removes every customer, transaction, rate, balance count and audit
-  /// entry. Exchange information, posting policies, currency definitions and
-  /// user names and phone numbers are kept. A safety backup of the removed
-  /// data is taken first.
+  /// entry. Exchange information, posting policies, currency definitions,
+  /// roles and user accounts (with their passwords) are kept. A safety
+  /// backup of the removed data is taken first.
   Future<void> clearAll(Actor actor) async {
     _require(actor, Permissions.backupRestore, 'اجازه پاک کردن داده‌ها را ندارید.');
     final settings = await _app.db.query('application_settings');
     final currencies = await _app.db.query('currencies', orderBy: 'sort_order, code');
-    final profiles = await _app.db.query('users', columns: ['id', 'display_name', 'phone']);
+    final roles = await _app.db.query('roles', orderBy: 'id');
+    final grants = await _app.db.query('role_permissions');
+    final users = await _app.db.query('users', orderBy: 'id');
+    final userGrants = await _app.db.query('user_permissions');
 
     final staging = '${_app.databasePath}.clear-staging';
     await _deleteDatabaseFiles(staging);
@@ -448,9 +456,27 @@ final class DataTransferService {
             final updated = await txn.update('currencies', c, where: 'code = ?', whereArgs: [c['code']]);
             if (updated == 0) await txn.insert('currencies', c);
           }
-          for (final u in profiles) {
-            await txn.update('users', {'display_name': u['display_name'], 'phone': u['phone']},
-                where: 'id = ?', whereArgs: [u['id']]);
+          await txn.execute('PRAGMA defer_foreign_keys = ON');
+          await txn.delete('users');
+          await txn.delete('role_permissions');
+          await txn.delete('roles');
+          for (final r in roles) {
+            await txn.insert('roles', r);
+          }
+          for (final g in grants) {
+            await txn.rawInsert('''
+              INSERT OR IGNORE INTO role_permissions (role_id, permission_code)
+              SELECT ?, code FROM permissions WHERE code = ?
+            ''', [g['role_id'], g['permission_code']]);
+          }
+          for (final u in users) {
+            await txn.insert('users', u);
+          }
+          for (final g in userGrants) {
+            await txn.rawInsert('''
+              INSERT OR IGNORE INTO user_permissions (user_id, permission_code)
+              SELECT ?, code FROM permissions WHERE code = ?
+            ''', [g['user_id'], g['permission_code']]);
           }
         });
       } finally {

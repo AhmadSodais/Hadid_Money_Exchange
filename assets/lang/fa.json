@@ -2044,6 +2044,21 @@
     "copyPhone": "کپی شماره",
     "phoneCopied": "شماره تلفن کپی شد"
   },
+  "login": {
+    "badge": "ورود امن",
+    "title": "خوش آمدید",
+    "message": "برای ورود به برنامه، نام کاربری و رمز عبور خود را وارد کنید.",
+    "sectionTitle": "ورود به حساب",
+    "username": "نام کاربری",
+    "usernameHint": "نام کاربری را وارد کنید",
+    "password": "رمز عبور",
+    "passwordHint": "رمز عبور را وارد کنید",
+    "showPassword": "نمایش رمز",
+    "hidePassword": "مخفی کردن رمز",
+    "submit": "ورود",
+    "required": "نام کاربری و رمز عبور را وارد کنید.",
+    "failed": "ورود انجام نشد. دوباره تلاش کنید."
+  },
   "drawer": {
     "productDetails": "ناقصات محصول",
     "stockMovements": "حرکات موجودی"

@@ -114,6 +114,12 @@ Future<Color> _pixel(WidgetTester tester, Offset position) async {
 }
 
 void main() {
+  testWidgets('can be removed before any theme change', (tester) async {
+    await tester.pumpWidget(const _Harness());
+    await tester.pumpWidget(const SizedBox.shrink());
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('animates light to dark and cleans up the overlay', (
     tester,
   ) async {

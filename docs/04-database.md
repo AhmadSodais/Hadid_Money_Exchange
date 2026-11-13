@@ -44,7 +44,7 @@ erDiagram
 | `currencies` | Code, Persian name, symbol, amount precision (0–6), rate scale (0–12), rounding mode, active flag, order | Uppercase code; precision cannot change after postings exist (trigger) |
 | `application_settings` | Key/value policies: `business.name`, `business.city`, `business.address`, `posting.max_backdate_days`, `posting.allow_negative_cash` (legacy; no longer disables the absolute cashbox withdrawal limit), `posting.lock_reconciled_days`, `backup.auto_enabled`, `backup.auto_interval_hours`, `backup.retention_count`, `excel.auto_enabled`, `excel.auto_interval_hours`, `excel.auto_retention_count`, `excel.auto_directory` (empty = default folder) | – |
 | `sequences` | Counters for reference numbers and customer codes | `value >= 0` |
-| `roles`, `permissions`, `role_permissions`, `users` | Role-based access. Users store the display name shown in the app (`display_name`), an optional phone number (`phone`), PBKDF2 hash, salt, iteration count, failed attempts, lockout | Unique username (case-insensitive) |
+| `roles`, `permissions`, `role_permissions`, `users`, `user_permissions` | Role-based access, managed in the app in Settings → «کاربران و نقش‌ها». `user_permissions` holds extra permissions of one user on top of their role. Built-in roles have `is_system = 1`; custom roles get the code `role_<id>`. Users store the display name shown in the app (`display_name`), an optional phone number (`phone`), PBKDF2 hash, salt, iteration count, failed attempts, lockout | Unique username (case-insensitive); the `admin` role always holds every permission |
 | `customers` | Customer master data, status `active` / `inactive` / `anonymized`, walk-in flag, `legacy_id` | Exactly one walk-in; name required; no deletion (trigger) |
 | `cash_drawers` | Cash drawers (صندوق) | Unique code |
 | `accounts` | Chart of accounts with type, normal side, role, optional currency, parent, customer or drawer link | One account per customer and per drawer; one account per singleton system role; identity columns immutable; no deletion |
@@ -76,7 +76,7 @@ erDiagram
 
 ## Migrations
 
-`ExchangeDatabase.latestVersion` is 4. Version 2 (`schemaV2`) adds the append-only `transaction_corrections` table, which links an edited transaction to its reversal and its replacement. Version 3 (`schemaV3`) adds `excel_export_history`. Version 4 (`schemaV4`) adds `users.phone`. Each migration bumps `user_version` inside one transaction. Backups record the schema version, and a backup from a newer schema is refused on restore.
+`ExchangeDatabase.latestVersion` is 11. Version 2 (`schemaV2`) adds the append-only `transaction_corrections` table, which links an edited transaction to its reversal and its replacement. Version 3 (`schemaV3`) adds `excel_export_history`. Version 4 (`schemaV4`) adds `users.phone`. Version 10 (`schemaV10`) registers the `users.manage` permission and grants it to the `admin` role. Version 11 (`schemaV11`) adds `user_permissions`. Each migration bumps `user_version` inside one transaction. Backups record the schema version, and a backup from a newer schema is refused on restore.
 
 ## Seed data
 

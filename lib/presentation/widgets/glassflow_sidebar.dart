@@ -23,6 +23,7 @@ import '../../domain/security/permissions.dart';
 import '../providers/app_lock_provider.dart';
 import '../providers/app_settings_provider.dart';
 import '../session/app_session.dart';
+import '../session/sign_out.dart';
 
 class SidebarItem {
   const SidebarItem({
@@ -62,6 +63,13 @@ const kSidebarItems = <SidebarItem>[
     route: AppRoutes.cash,
     icon: AppAssets.sales,
     filledIcon: AppAssets.salseFilled,
+    permission: Permissions.transactionsPost,
+  ),
+  SidebarItem(
+    label: 'مصارف',
+    route: AppRoutes.expenses,
+    icon: AppAssets.expenses,
+    filledIcon: AppAssets.expensesFilled,
     permission: Permissions.transactionsPost,
   ),
   SidebarItem(
@@ -836,32 +844,76 @@ class _NavTileState extends State<_NavTile> with TickerProviderStateMixin {
 //   ...
 // }
 
+enum _TileAction { lock, switchUser, logout }
+
 class _UserSessionTile extends StatelessWidget {
   const _UserSessionTile({required this.showLabels, required this.duration});
 
   final bool showLabels;
   final Duration duration;
 
-  /// Needs more width than nav labels (avatar + name + lock).
+  /// Needs more width than nav labels (avatar + name + menu).
   static const _expandedMinWidth = 200.0;
 
   /// Manual lock. Without a configured app lock there is nothing to lock
   /// with, so the user is pointed to Settings instead.
-  void _logout(BuildContext context) {
+  void _lock(BuildContext context) {
     final lock = context.read<AppLockProvider>();
     if (!lock.isEnabled) {
-      GfToast.warning(context, 'قفل برنامه فعال نیست؛ آن را از تنظیمات فعال کنید.');
+      GfToast.warning(context, 'قفل برنامه فعال نیست؛ آن را از تنظیمات ← امنیت برنامه فعال کنید.');
       context.go(AppRoutes.settings);
       return;
     }
     lock.lock();
   }
 
+  void _onSelected(BuildContext context, _TileAction action) => switch (action) {
+        _TileAction.lock => _lock(context),
+        _TileAction.switchUser => runSessionAction(context, SessionAction.switchUser),
+        _TileAction.logout => runSessionAction(context, SessionAction.logout),
+      };
+
+  List<PopupMenuEntry<_TileAction>> _actionItems() => [
+        PopupMenuItem<_TileAction>(
+          value: _TileAction.lock,
+          height: 40,
+          child: Row(
+            children: [
+              Icon(Icons.lock_outline, size: 18, color: AppColors.textSecondary),
+              const SizedBox(width: 10),
+              Text('قفل برنامه', style: AppTypography.body),
+            ],
+          ),
+        ),
+        PopupMenuItem<_TileAction>(
+          value: _TileAction.switchUser,
+          height: 40,
+          child: Row(
+            children: [
+              Icon(Icons.switch_account_outlined, size: 18, color: AppColors.textSecondary),
+              const SizedBox(width: 10),
+              Text('ورود با کاربر دیگر', style: AppTypography.body),
+            ],
+          ),
+        ),
+        PopupMenuItem<_TileAction>(
+          value: _TileAction.logout,
+          height: 40,
+          child: Row(
+            children: [
+              Icon(Icons.logout_rounded, size: 18, color: AppColors.error),
+              const SizedBox(width: 10),
+              Text('خروج از حساب', style: AppTypography.body.copyWith(color: AppColors.error)),
+            ],
+          ),
+        ),
+      ];
+
   @override
   Widget build(BuildContext context) {
     final actor = context.watch<AppSession>().actor;
     final displayName = actor.displayName;
-    const roleLine = 'قفل دستی برنامه';
+    final roleLine = actor.roleName;
 
     return LayoutBuilder(
       builder: (context, constraints) {
@@ -908,33 +960,29 @@ class _UserSessionTile extends StatelessWidget {
                         ],
                       ),
                     ),
-                    IconButton(
-                      tooltip: 'قفل برنامه',
-                      visualDensity: VisualDensity.compact,
+                    PopupMenuButton<_TileAction>(
+                      tooltip: 'قفل، خروج یا ورود با کاربر دیگر',
                       padding: EdgeInsets.zero,
-                      constraints: const BoxConstraints(
-                        minWidth: 36,
-                        minHeight: 36,
-                      ),
-                      icon: Icon(
-                        Icons.lock_outline,
-                        size: 18,
-                        color: AppColors.textMuted,
-                      ),
-                      onPressed: () => _logout(context),
+                      constraints: const BoxConstraints(minWidth: 190),
+                      position: PopupMenuPosition.over,
+                      shape: RoundedRectangleBorder(borderRadius: AppRadius.input),
+                      icon: Icon(Icons.logout_rounded, size: 18, color: AppColors.textMuted),
+                      onSelected: (a) => _onSelected(context, a),
+                      itemBuilder: (_) => _actionItems(),
                     ),
                   ],
                 )
               : Center(
-                  child: PopupMenuButton<void>(
+                  child: PopupMenuButton<_TileAction>(
                     tooltip: displayName,
                     padding: EdgeInsets.zero,
                     offset: const Offset(0, -48),
                     shape: RoundedRectangleBorder(
                       borderRadius: AppRadius.input,
                     ),
+                    onSelected: (a) => _onSelected(context, a),
                     itemBuilder: (ctx) => [
-                      PopupMenuItem<void>(
+                      PopupMenuItem<_TileAction>(
                         enabled: false,
                         height: 40,
                         child: Column(
@@ -959,21 +1007,7 @@ class _UserSessionTile extends StatelessWidget {
                         ),
                       ),
                       const PopupMenuDivider(height: 1),
-                      PopupMenuItem<void>(
-                        onTap: () => _logout(context),
-                        height: 40,
-                        child: Row(
-                          children: [
-                            Icon(
-                              Icons.lock_outline,
-                              size: 18,
-                              color: AppColors.textSecondary,
-                            ),
-                            const SizedBox(width: 10),
-                            const Text('قفل برنامه'),
-                          ],
-                        ),
-                      ),
+                      ..._actionItems(),
                     ],
                     child: CircleAvatar(
                       radius: 15,

@@ -1987,6 +1987,21 @@
     "copyPhone": "Copy phone",
     "phoneCopied": "Phone number copied"
   },
+  "login": {
+    "badge": "Secure sign-in",
+    "title": "Welcome",
+    "message": "Enter your username and password to open the app.",
+    "sectionTitle": "Sign in to your account",
+    "username": "Username",
+    "usernameHint": "Enter your username",
+    "password": "Password",
+    "passwordHint": "Enter your password",
+    "showPassword": "Show password",
+    "hidePassword": "Hide password",
+    "submit": "Sign in",
+    "required": "Enter your username and password.",
+    "failed": "Sign-in failed. Please try again."
+  },
   "drawer": {
     "productDetails": "Product details",
     "stockMovements": "Stock movements"

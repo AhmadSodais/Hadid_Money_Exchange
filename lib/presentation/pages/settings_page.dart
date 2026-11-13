@@ -28,6 +28,7 @@ import '../../infrastructure/backup/backup_service.dart';
 import '../format/money_format.dart';
 import '../providers/app_settings_provider.dart';
 import '../session/app_session.dart';
+import '../session/sign_out.dart';
 import '../widgets/app_lock_settings_card.dart';
 import '../widgets/app_update_card.dart';
 import '../widgets/app_shell.dart';
@@ -37,6 +38,8 @@ import '../widgets/order_detail_info_card.dart';
 import '../widgets/settings_kit.dart';
 import '../widgets/transaction_actions.dart';
 import '../widgets/transaction_detail_dialog.dart';
+import '../widgets/user_dialogs.dart';
+import '../widgets/user_management_tables.dart';
 
 part 'settings_about_section.dart';
 
@@ -44,6 +47,7 @@ enum _Section {
   exchangeInfo,
   openingCash,
   currencies,
+  users,
   appLock,
   backup,
   data,
@@ -52,6 +56,7 @@ enum _Section {
   appearance,
   updates,
   about,
+  account,
 }
 
 /// Kept in code but not offered in the settings navigation.
@@ -79,6 +84,7 @@ class _SettingsPageState extends State<SettingsPage> {
     SettingsNavEntry(_Section.exchangeInfo, Icons.storefront_outlined, 'اطلاعات صرافی'),
     SettingsNavEntry(_Section.openingCash, Icons.account_balance_wallet_outlined, 'سرمایه اولیه '),
     SettingsNavEntry(_Section.currencies, Icons.currency_exchange, 'ارز و صندوق'),
+    SettingsNavEntry(_Section.users, Icons.admin_panel_settings_outlined, 'کاربران و نقش‌ها'),
     SettingsNavEntry(_Section.appLock, Icons.lock_outline, 'امنیت برنامه'),
     SettingsNavEntry(_Section.backup, Icons.folder_outlined, 'پشتیبان‌گیری و بازیابی'),
     SettingsNavEntry(_Section.data, Icons.table_view_outlined, 'مدیریت داده‌ها'),
@@ -87,6 +93,7 @@ class _SettingsPageState extends State<SettingsPage> {
     SettingsNavEntry(_Section.appearance, Icons.palette_outlined, 'ظاهر'),
     SettingsNavEntry(_Section.updates, Icons.system_update_alt_outlined, 'به‌روزرسانی برنامه'),
     SettingsNavEntry(_Section.about, Icons.info_outline, 'درباره برنامه'),
+    SettingsNavEntry(_Section.account, Icons.account_circle_outlined, 'حساب کاربری'),
   ];
 
   final _search = TextEditingController();
@@ -107,6 +114,7 @@ class _SettingsPageState extends State<SettingsPage> {
         _Section.openingCash => s.can(Permissions.openingBalancesPost),
         _Section.legacyImport => s.can(Permissions.openingBalancesPost) && s.can(Permissions.backupRestore),
         _Section.audit => s.can(Permissions.auditView),
+        _Section.users => s.can(Permissions.usersManage),
         _ => true,
       };
 
@@ -134,7 +142,7 @@ class _SettingsPageState extends State<SettingsPage> {
 
     return PageScaffold(
       title: 'تنظیمات',
-      subtitle: 'اطلاعات صرافی، سرمایه، ارز و صندوق، امنیت، مدیریت داده‌ها و ظاهر برنامه',
+      subtitle: 'اطلاعات صرافی، سرمایه، ارز و صندوق، کاربران و نقش‌ها، امنیت، مدیریت داده‌ها، ظاهر برنامه و حساب کاربری',
       searchController: _search,
       searchHint: 'جستجو در تنظیمات...',
       onSearch: _onSearch,
@@ -186,6 +194,10 @@ class _SettingsContent extends StatelessWidget {
       _Section.exchangeInfo => [_ExchangeInfoCard(metrics: metrics)],
       _Section.openingCash => [_CapitalSection(metrics: metrics)],
       _Section.currencies => [const _CurrenciesTable(), const _DrawersTable()],
+      _Section.users => const [
+          SizedBox(height: 480, child: UsersTableCard()),
+          SizedBox(height: 460, child: RolesTableCard()),
+        ],
       _Section.appLock => [AppLockSettingsCard(padding: metrics.cardPadding)],
       _Section.backup => [
           _BackupCard(metrics: metrics),
@@ -206,6 +218,7 @@ class _SettingsContent extends StatelessWidget {
       _Section.appearance => [_AppearanceCard(metrics: metrics)],
       _Section.updates => [AppUpdateCard(padding: metrics.cardPadding)],
       _Section.about => [_AboutCard(metrics: metrics)],
+      _Section.account => [_SignOutCard(metrics: metrics), _ChangePasswordCard(metrics: metrics)],
     };
 
     return ListView.separated(
@@ -1640,6 +1653,154 @@ class _ExcelFileLogTableState extends State<_ExcelFileLogTable> with RevisionRel
             ),
           ],
       ],
+    );
+  }
+}
+
+// ----------------------------------------------------------------- account
+
+class _ChangePasswordCard extends StatefulWidget {
+  const _ChangePasswordCard({required this.metrics});
+
+  final SettingsMetrics metrics;
+
+  @override
+  State<_ChangePasswordCard> createState() => _ChangePasswordCardState();
+}
+
+class _ChangePasswordCardState extends State<_ChangePasswordCard> {
+  final _current = TextEditingController();
+  final _next = TextEditingController();
+  final _repeat = TextEditingController();
+  bool _saving = false;
+
+  @override
+  void dispose() {
+    _current.dispose();
+    _next.dispose();
+    _repeat.dispose();
+    super.dispose();
+  }
+
+  void _clear() {
+    _current.clear();
+    _next.clear();
+    _repeat.clear();
+  }
+
+  Future<void> _save() async {
+    if (_current.text.isEmpty) {
+      GfToast.error(context, 'رمز عبور فعلی را وارد کنید.');
+      return;
+    }
+    final problem = passwordProblem(_next.text, _repeat.text);
+    if (problem != null) {
+      GfToast.error(context, problem);
+      return;
+    }
+    final s = context.read<AppSession>();
+    setState(() => _saving = true);
+    final done = await runAction<bool>(
+      context,
+      () async {
+        await s.services.security.changeOwnPassword(s.actor, current: _current.text, next: _next.text);
+        return true;
+      },
+      success: 'رمز عبور شما تغییر کرد. دفعه بعد با رمز جدید وارد شوید.',
+    );
+    if (!mounted) return;
+    setState(() => _saving = false);
+    if (done == true) _clear();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final m = widget.metrics;
+    final actor = context.watch<AppSession>().actor;
+    return SettingsSectionCard(
+      icon: Icons.password_rounded,
+      title: 'تغییر رمز عبور',
+      padding: m.cardPadding,
+      actions: [
+        GfSecondaryButton(label: 'پاک کردن', icon: Icons.close, onPressed: _saving ? null : _clear),
+        GfPrimaryButton(
+          label: 'تغییر رمز',
+          icon: Icons.save_outlined,
+          isLoading: _saving,
+          onPressed: _saving ? null : _save,
+        ),
+      ],
+      footer: SettingsFooterNote(
+        'نقش شما: ${actor.roleName.isEmpty ? '—' : actor.roleName}. '
+        'اگر رمز خود را فراموش کردید، مدیر برنامه می‌تواند از بخش «کاربران و نقش‌ها» در تنظیمات برایتان رمز جدید تعیین کند.',
+        warning: false,
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          PasswordField(controller: _current, label: 'رمز عبور فعلی'),
+          SizedBox(height: m.fieldGap),
+          SettingsFormRow(
+            gap: m.fieldGap,
+            left: PasswordField(controller: _next, label: 'رمز جدید', hint: 'حداقل ۶ کاراکتر'),
+            right: PasswordField(controller: _repeat, label: 'تکرار رمز جدید', onSubmitted: (_) => _save()),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _SignOutCard extends StatefulWidget {
+  const _SignOutCard({required this.metrics});
+
+  final SettingsMetrics metrics;
+
+  @override
+  State<_SignOutCard> createState() => _SignOutCardState();
+}
+
+class _SignOutCardState extends State<_SignOutCard> {
+  bool _busy = false;
+
+  Future<void> _run(SessionAction action) async {
+    setState(() => _busy = true);
+    await runSessionAction(context, action);
+    if (mounted) setState(() => _busy = false);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final m = widget.metrics;
+    final actor = context.watch<AppSession>().actor;
+    return SettingsSectionCard(
+      icon: Icons.switch_account_outlined,
+      title: 'خروج و تغییر کاربر',
+      padding: m.cardPadding,
+      actions: [
+        GfSecondaryButton(
+          label: 'ورود با کاربر دیگر',
+          icon: Icons.switch_account_outlined,
+          onPressed: _busy ? null : () => _run(SessionAction.switchUser),
+        ),
+        GfDangerButton(
+          label: 'خروج از حساب',
+          icon: Icons.logout_rounded,
+          isLoading: _busy,
+          onPressed: _busy ? null : () => _run(SessionAction.logout),
+        ),
+      ],
+      footer: const SettingsFooterNote(
+        'هر دو گزینه صفحه ورود را نشان می‌دهند تا همین کاربر یا کاربر دیگری با نام کاربری و رمز خودش وارد شود. '
+        'داده‌های صرافی دست نخورده باقی می‌مانند.',
+        warning: false,
+      ),
+      child: SettingsStatusLine(
+        icon: Icons.account_circle_outlined,
+        label: 'وارد شده با حساب',
+        value: actor.roleName.isEmpty ? actor.displayName : '${actor.displayName} — ${actor.roleName}',
+        ok: true,
+      ),
     );
   }
 }

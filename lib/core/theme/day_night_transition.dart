@@ -64,9 +64,7 @@ class _DayNightThemeTransitionState extends State<DayNightThemeTransition>
   static const Duration _originRequestTtl = Duration(seconds: 2);
 
   final GlobalKey _boundaryKey = GlobalKey();
-  late final AnimationController _controller = AnimationController(vsync: this)
-    ..addListener(_syncTitleBar)
-    ..addStatusListener(_onStatus);
+  late final AnimationController _controller;
 
   late AppThemeVariant _displayed = widget.variant;
   AppThemeVariant? _pendingTarget;
@@ -113,6 +111,14 @@ class _DayNightThemeTransitionState extends State<DayNightThemeTransition>
     _requestedOrigin = null;
     _requestAge.stop();
     return reveal;
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    _controller = AnimationController(vsync: this)
+      ..addListener(_syncTitleBar)
+      ..addStatusListener(_onStatus);
   }
 
   @override

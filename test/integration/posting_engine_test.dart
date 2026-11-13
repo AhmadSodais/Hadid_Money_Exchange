@@ -269,6 +269,38 @@ void main() {
       expect(totals['USD']!.liabilities, usd(50));
     });
 
+    test('converting a held balance into another currency moves no cash', () async {
+      final k = await h.customer('Ali');
+      await h.receipt(k.id, 'AFN', afn(7000), date: '2026-10-02');
+      final cash = await h.app.queries.cashBalances();
+
+      // Customer converts their Afghanis into Dollars at 1 USD = 70 AFN.
+      final t = await h.exchange(
+          direction: ExchangeDirection.sell,
+          base: 'USD',
+          quote: 'AFN',
+          baseMinor: usd(100),
+          rate: '70',
+          customerId: k.id,
+          baseSettlement: Settlement.customer,
+          quoteSettlement: Settlement.customer,
+          date: '2026-10-03');
+
+      final balances = {
+        for (final b in await h.app.queries.customerBalances(k.id)) b.currency: b.positionMinor
+      };
+      expect(balances, {'AFN': 0, 'USD': usd(100)});
+      expect(await h.app.queries.cashBalances(), cash);
+
+      await h.reverse(t.id);
+      final reverted = {
+        for (final b in await h.app.queries.customerBalances(k.id))
+          if (b.positionMinor != 0) b.currency: b.positionMinor
+      };
+      expect(reverted, {'AFN': afn(7000)});
+      expect(await h.app.queries.integrityProblems(), isEmpty);
+    });
+
     test('search by name, phone, code; walk-in excluded by default', () async {
       await h.app.customers
           .create(const CustomerInput(name: 'Ahmad Shah', phone: '0700 123 456'), h.owner);
