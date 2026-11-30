@@ -84,7 +84,9 @@ class _TransactionDetailDialogState extends State<TransactionDetailDialog> {
     return OrderDetailDialogFrame(
       icon: Icons.receipt_long_outlined,
       maxWidth: 640,
-      title: tx == null ? 'جزئیات معامله' : '${tx.type.labelFa} — ${tx.referenceNo}',
+      title: tx == null
+          ? 'جزئیات معامله'
+          : '${_isConversion(tx) ? 'تبدیل ارز' : tx.type.labelFa} — ${tx.referenceNo}',
       subtitle: tx == null ? null : DateFormatFa.dateTime(tx.createdAt),
       headerTrailing: tx == null
           ? null
@@ -225,16 +227,23 @@ class _TransactionDetailDialogState extends State<TransactionDetailDialog> {
       case TransactionType.sell:
         final buy = tx.type == TransactionType.buy;
         final fee = tx.feeAmountMinor;
+        // A conversion only moves value between the customer's own accounts,
+        // so it is described as money leaving / entering the account rather
+        // than as a purchase or sale.
+        final conversion = _isConversion(tx);
         return [
           _Item(
-            (buy ? 'ارز خریداری‌شده' : 'ارز فروخته‌شده') + via(tx.sourceSettlement, incoming: buy),
+            conversion
+                ? (buy ? 'برداشت از حساب مشتری' : 'واریز به حساب مشتری')
+                : (buy ? 'ارز خریداری‌شده' : 'ارز فروخته‌شده') + via(tx.sourceSettlement, incoming: buy),
             tx.sourceCurrency,
             tx.sourceAmountMinor ?? 0,
             buy,
           ),
           _Item(
-            (buy ? 'مبلغ پرداخت‌شده در برابر آن' : 'مبلغ دریافت‌شده در برابر آن') +
-                via(tx.destSettlement, incoming: !buy),
+            conversion
+                ? (buy ? 'واریز به حساب مشتری' : 'برداشت از حساب مشتری')
+                : (buy ? 'مبلغ پرداختی' : 'مبلغ دریافتی') + via(tx.destSettlement, incoming: !buy),
             tx.destCurrency,
             tx.destAmountMinor ?? 0,
             !buy,
@@ -245,13 +254,11 @@ class _TransactionDetailDialogState extends State<TransactionDetailDialog> {
       case TransactionType.openingCustomer:
         return [
           source(
-              up
-                  ? 'بیلانس افتتاحیه (طلب مشتری — وجه مشتری وارد صندوق اصلی مشترک شد؛ سرمایه اولیه تغییر نمی‌کند)'
-                  : 'بیلانس افتتاحیه (بدهی مشتری — وجه از صندوق اصلی مشترک به مشتری پرداخت شده، حداکثر تا موجودی کل صندوق؛ سرمایه اولیه تغییر نمی‌کند)',
+              up ? 'بیلانس افتتاحیه (ما به او بدهکاریم)' : 'بیلانس افتتاحیه (او به ما بدهکار است)',
               incoming: up)
         ];
       case TransactionType.customerAdjustment:
-        return [source(up ? 'اصلاح حساب — افزایش طلب مشتری' : 'اصلاح حساب — افزایش بدهی مشتری', incoming: up)];
+        return [source(up ? 'اصلاح حساب (طلب مشتری زیاد شد)' : 'اصلاح حساب (بدهی مشتری زیاد شد)', incoming: up)];
       case TransactionType.openingCash:
         return [source('سرمایه واریزشده به صندوق', incoming: true)];
       case TransactionType.cashAdjustment:
@@ -342,10 +349,17 @@ class _TransactionDetailDialogState extends State<TransactionDetailDialog> {
         ],
         highlights: [
           OrderDetailStat(
-            tx.type == TransactionType.buy ? 'ارز خریداری‌شده' : 'ارز فروخته‌شده',
+            _isConversion(tx)
+                ? (tx.type == TransactionType.buy ? 'برداشت از حساب' : 'واریز به حساب')
+                : (tx.type == TransactionType.buy ? 'ارز خریداری‌شده' : 'ارز فروخته‌شده'),
             MoneyFormat.withName(tx.sourceAmountMinor ?? 0, src),
           ),
-          OrderDetailStat('مبلغ مقابل', MoneyFormat.withName(tx.destAmountMinor ?? 0, s.currency(tx.destCurrency))),
+          OrderDetailStat(
+            _isConversion(tx)
+                ? (tx.type == TransactionType.buy ? 'واریز به حساب' : 'برداشت از حساب')
+                : 'مبلغ مقابل',
+            MoneyFormat.withName(tx.destAmountMinor ?? 0, s.currency(tx.destCurrency)),
+          ),
         ],
       );
     }
@@ -359,6 +373,13 @@ class _TransactionDetailDialogState extends State<TransactionDetailDialog> {
     );
   }
 }
+
+/// A buy/sell settled on the customer's account on both sides is a currency
+/// conversion of the customer's balance, not a purchase or sale of cash.
+bool _isConversion(PostedTransaction t) =>
+    t.isExchange &&
+    t.sourceSettlement == Settlement.customer.name &&
+    t.destSettlement == Settlement.customer.name;
 
 class _Item {
   const _Item(this.label, this.currency, this.minor, this.incoming);

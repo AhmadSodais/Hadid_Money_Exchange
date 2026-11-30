@@ -85,13 +85,11 @@ class _UsersTableCardState extends State<UsersTableCard> with RevisionReload {
     final me = context.watch<AppSession>().actor.userId;
     return LedgerTable(
       title: 'کاربران',
-      titleCount: _users.length,
-      subtitle: 'برای ویرایش روی ردیف کلیک کنید؛ تغییر رمز، رفع قفل و غیرفعال کردن از منوی ⋮.',
+      stackActions: false,
       isLoading: _loading,
       minWidth: 860,
       itemLabel: 'کاربر',
       emptyText: 'کاربری یافت نشد.',
-      emptyHint: 'با «کاربر جدید» برای هر کارمند یک حساب جداگانه بسازید.',
       actions: [
         GfPrimaryButton(
           label: 'کاربر جدید',
@@ -213,8 +211,7 @@ class _RolesTableCardState extends State<RolesTableCard> with RevisionReload {
     final total = Permissions.all.length;
     return LedgerTable(
       title: 'نقش‌ها و دسترسی‌ها',
-      titleCount: _roles.length,
-      subtitle: 'برای تعیین دسترسی‌ها روی ردیف کلیک کنید. نقش‌های پیش‌فرض حذف نمی‌شوند اما دسترسی‌هایشان قابل تغییر است.',
+      stackActions: false,
       isLoading: _loading,
       minWidth: 780,
       itemLabel: 'نقش',

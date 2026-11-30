@@ -205,6 +205,9 @@ class _ExchangePageState extends State<ExchangePage> with RevisionReload {
   String _receiveLabel(Settlement s) =>
       s == Settlement.cash ? 'نقد دریافت می‌شود' : 'از حساب مشتری برداشت می‌شود';
 
+  /// Short pill for the summary: how this leg is settled.
+  String _settleTag(Settlement s) => s == Settlement.cash ? 'نقد' : 'حساب مشتری';
+
   String _deliverLabel(Settlement s) =>
       s == Settlement.cash ? 'نقد پرداخت می‌شود' : 'به حساب مشتری واریز می‌شود';
 
@@ -395,7 +398,9 @@ class _ExchangePageState extends State<ExchangePage> with RevisionReload {
     );
   }
 
-  Widget _amountSection(SettingsMetrics m, _Preview p, bool buy) {
+  /// [extra] is the spare page height below the form; the description field
+  /// grows into it so the card reaches the bottom of the page.
+  Widget _amountSection(SettingsMetrics m, _Preview p, bool buy, double extra) {
     final base = _base, quote = _quote;
     final board = _boardRate;
 
@@ -471,6 +476,8 @@ class _ExchangePageState extends State<ExchangePage> with RevisionReload {
       controller: _description,
       maxLines: 2,
       minLines: 1,
+      expands: extra > 0,
+      height: extra > 0 ? AppSpacing.controlHeightOf(context) + extra : null,
     );
 
     return WorkbenchSection(
@@ -555,7 +562,7 @@ class _ExchangePageState extends State<ExchangePage> with RevisionReload {
     return effect;
   }
 
-  Widget _summary(AppSession s, _Preview p, bool buy) {
+  Widget _summary(AppSession s, _Preview p, bool buy, double panelHeight) {
     final base = _base, quote = _quote;
     final ready = p.error == null && p.baseMinor != null && p.quoteMinor != null && base != null && quote != null;
     String? drawerName;
@@ -564,12 +571,13 @@ class _ExchangePageState extends State<ExchangePage> with RevisionReload {
     }
 
     final children = <Widget>[];
+    final bottom = <Widget>[];
     if (p.error != null) {
       children.add(InfoBanner(p.error!, tone: BannerTone.error));
     } else if (!ready) {
       children.add(const WorkbenchHint(
         icon: Icons.calculate_outlined,
-        text: 'ارز، مبلغ و نرخ را وارد کنید تا خلاصه معامله این‌جا نمایش داده شود.',
+        text: 'ارز، مبلغ و نرخ را وارد کنید.',
       ));
     } else {
       final baseMinor = p.baseMinor!, quoteMinor = p.quoteMinor!;
@@ -582,65 +590,68 @@ class _ExchangePageState extends State<ExchangePage> with RevisionReload {
       final fee = _feeMinor;
 
       children.addAll([
-        WorkbenchFlowLine(
-          incoming: true,
-          label: 'صرافی دریافت می‌کند',
-          amount: buy ? MoneyFormat.withName(baseMinor, base) : MoneyFormat.withName(quoteMinor, quote),
-          hint: buy ? _receiveLabel(_baseSettlement) : _receiveLabel(_quoteSettlement),
+        WorkbenchDealCard(
+          legs: [
+            WorkbenchDealLeg(
+              incoming: true,
+              label: 'دریافت',
+              amount: buy ? MoneyFormat.withName(baseMinor, base) : MoneyFormat.withName(quoteMinor, quote),
+              tag: _settleTag(buy ? _baseSettlement : _quoteSettlement),
+            ),
+            WorkbenchDealLeg(
+              incoming: false,
+              label: 'پرداخت',
+              amount: buy ? MoneyFormat.withName(quoteMinor, quote) : MoneyFormat.withName(baseMinor, base),
+              tag: _settleTag(buy ? _quoteSettlement : _baseSettlement),
+              amountColor: short ? AppColors.error : null,
+            ),
+            if (fee != null)
+              WorkbenchDealLeg(
+                incoming: true,
+                label: 'کمیشن',
+                amount: MoneyFormat.withName(fee, _feeCurrency),
+                tag: _settleTag(_feeSettlement),
+              ),
+          ],
+          rate: '۱ ${base.nameFa} = ${MoneyFormat.decimal(p.rate!)} ${quote.nameFa}',
         ),
-        WorkbenchFlowLine(
-          incoming: false,
-          label: 'صرافی پرداخت می‌کند',
-          amount: buy ? MoneyFormat.withName(quoteMinor, quote) : MoneyFormat.withName(baseMinor, base),
-          hint: buy ? _deliverLabel(_quoteSettlement) : _deliverLabel(_baseSettlement),
-          amountColor: short ? AppColors.error : null,
-        ),
-        if (fee != null)
-          WorkbenchFlowLine(
-            incoming: true,
-            label: 'کمیشن',
-            amount: MoneyFormat.withName(fee, _feeCurrency),
-            hint: _receiveLabel(_feeSettlement),
-          ),
-        Divider(height: 1, color: AppColors.divider),
-        WorkbenchValueRow(
-          label: 'نرخ',
-          value: '۱ ${base.nameFa} = ${MoneyFormat.decimal(p.rate!)} ${quote.nameFa}',
-          bold: true,
-        ),
-        WorkbenchValueRow(label: 'مشتری', value: _customer?.name ?? '—'),
-        WorkbenchValueRow(label: 'صندوق اصلی', value: drawerName ?? '—'),
-        WorkbenchValueRow(label: 'تاریخ', value: DateFormatFa.business(_date)),
-        if (outCur != null)
-          WorkbenchBalanceChange(
-            icon: Icons.point_of_sale_outlined,
-            label: 'موجودی نقد ${outCur.nameFa} در صندوق',
-            before: MoneyFormat.amount(available!, outCur),
-            after: MoneyFormat.amount(available - outMinor, outCur),
-            afterColor: short ? AppColors.error : null,
-          ),
         if (short)
-          const InfoBanner(
-            'این پرداخت نمی‌تواند از موجودی فعلی صندوق اصلی مشترک بیشتر باشد.',
-            tone: BannerTone.error,
-          ),
-        for (final e in _customerEffect(p, buy).entries)
-          if (e.value != 0)
-            Builder(builder: (context) {
-              final c = s.currency(e.key);
-              var before = 0;
-              for (final b in _customerBalances) {
-                if (b.currency == e.key) before = b.positionMinor;
-              }
-              return WorkbenchBalanceChange(
-                icon: Icons.account_balance_wallet_outlined,
-                label: 'حساب ${_customer?.name ?? ''} — ${c?.nameFa ?? e.key}',
-                before: MoneyFormat.position(before, c),
-                after: MoneyFormat.position(before + e.value, c),
-                afterColor: before + e.value < 0 ? AppColors.error : AppColors.success,
-              );
-            }),
+          const InfoBanner('موجودی صندوق کافی نیست.', tone: BannerTone.error),
+        WorkbenchInfoTiles(
+          items: [
+            ('صندوق', drawerName ?? '—'),
+            ('تاریخ', DateFormatFa.business(_date)),
+          ],
+        ),
       ]);
+
+      // Result of the deal, pinned above the register button.
+      if (outCur != null) {
+        bottom.add(WorkbenchBalanceChange(
+          flat: true,
+          icon: Icons.point_of_sale_outlined,
+          label: 'موجودی صندوق (${outCur.nameFa})',
+          before: MoneyFormat.amount(available!, outCur),
+          after: MoneyFormat.amount(available - outMinor, outCur),
+          afterColor: short ? AppColors.error : null,
+        ));
+      }
+      for (final e in _customerEffect(p, buy).entries) {
+        if (e.value == 0) continue;
+        final c = s.currency(e.key);
+        var before = 0;
+        for (final b in _customerBalances) {
+          if (b.currency == e.key) before = b.positionMinor;
+        }
+        bottom.add(WorkbenchBalanceChange(
+          flat: true,
+          icon: Icons.account_balance_wallet_outlined,
+          label: 'حساب مشتری (${c?.nameFa ?? e.key})',
+          before: MoneyFormat.positionShort(before, c),
+          after: MoneyFormat.positionShort(before + e.value, c),
+          afterColor: before + e.value < 0 ? AppColors.error : AppColors.success,
+        ));
+      }
     }
 
     return WorkbenchSummaryPanel(
@@ -648,27 +659,24 @@ class _ExchangePageState extends State<ExchangePage> with RevisionReload {
       title: buy ? 'خلاصه خرید ارز' : 'خلاصه فروش ارز',
       subtitle: _isWalkIn ? 'مشتری متفرقه — تسویه نقدی' : _customer?.name,
       accent: buy ? AppColors.success : AppColors.info,
-      height: 640,
+      // Fixed size, so the panel does not change height with its content.
+      height: panelHeight,
       centerChildren: !ready,
-      footer: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          GfPrimaryButton(
-            label: buy ? 'ثبت خرید' : 'ثبت فروش',
-            icon: Icons.check,
-            expanded: true,
-            isLoading: _saving,
-            onPressed: _saving || !ready ? null : _submit,
-          ),
-          const SizedBox(height: 8),
-          Text(
-            'پس از ثبت، از روزنامچه قابل ویرایش یا حذف است.',
-            textAlign: TextAlign.center,
-            style: AppTypography.caption.copyWith(color: AppColors.textMuted),
-          ),
-        ],
+      // Always clickable and visible: while the form is incomplete it is
+      // dimmed and a click explains what is missing (toast from _submit);
+      // while saving it shows the spinner.
+      footer: Opacity(
+        opacity: ready || _saving ? 1 : 0.6,
+        child: GfPrimaryButton(
+          label: buy ? 'ثبت خرید' : 'ثبت فروش',
+          icon: Icons.check,
+          expanded: true,
+          isLoading: _saving,
+          onPressed: _saving ? null : _submit,
+        ),
       ),
       children: children,
+      bottom: bottom,
     );
   }
 
@@ -703,7 +711,6 @@ class _ExchangePageState extends State<ExchangePage> with RevisionReload {
 
     return PageScaffold(
       title: 'خرید و فروش ارز',
-      subtitle: 'خرید یا فروش ارز با مشتری؛ ارز، مبلغ و نرخ را وارد کنید و معامله را ثبت کنید.',
       body: WorkbenchLayout(
         main: (m) => [
           WorkbenchModeSelector<ExchangeDirection>(
@@ -734,10 +741,10 @@ class _ExchangePageState extends State<ExchangePage> with RevisionReload {
             ],
           ),
           _partySection(m, s),
-          _amountSection(m, p, buy),
         ],
-        side: (m) => [
-          _summary(s, p, buy),
+        last: (m, extra) => _amountSection(m, p, buy, extra),
+        side: (m, h) => [
+          _summary(s, p, buy, h),
           if (_last != null) _lastCard(s, m),
         ],
       ),

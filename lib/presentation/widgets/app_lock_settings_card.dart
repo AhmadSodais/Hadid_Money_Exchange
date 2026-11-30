@@ -91,14 +91,9 @@ class _AppLockSettingsCardState extends State<AppLockSettingsCard> {
             ],
           ),
           SizedBox(height: pad * 0.7),
-          Text(
-            'settings.lock.subtitle'.tr(),
-            style: AppTypography.subtitle.copyWith(height: 1.45),
-          ),
-          SizedBox(height: pad * 0.7),
           if (!lock.isEnabled)
             Align(
-              alignment: AlignmentDirectional.centerStart,
+              alignment: Alignment.centerLeft,
               child: GfPrimaryButton(
                 label: 'settings.lock.setup'.tr(),
                 icon: Icons.lock_outline,
@@ -134,34 +129,34 @@ class _AppLockSettingsCardState extends State<AppLockSettingsCard> {
             ),
             if (lock.hasBiometricHardware) ...[
               SizedBox(height: pad * 0.7),
-              _BiometricToggle(
-                lock: lock,
-                onChanged: _toggleBiometric,
-              ),
+              _BiometricToggle(lock: lock, onChanged: _toggleBiometric),
             ],
             SizedBox(height: pad * 0.8),
-            Wrap(
-              spacing: 10,
-              runSpacing: 10,
-              children: [
-                GfPrimaryButton(
-                  label: pattern
-                      ? 'settings.lock.changePattern'.tr()
-                      : 'settings.lock.changePasscode'.tr(),
-                  icon: Icons.edit_outlined,
-                  onPressed: () => _open(AppLockEditorMode.change),
-                ),
-                GfSecondaryButton(
-                  label: 'settings.lock.newRecovery'.tr(),
-                  icon: Icons.key_outlined,
-                  onPressed: () => _open(AppLockEditorMode.newRecovery),
-                ),
-                GfDangerButton(
-                  label: 'settings.lock.turnOff'.tr(),
-                  icon: Icons.lock_open_outlined,
-                  onPressed: () => _open(AppLockEditorMode.disable),
-                ),
-              ],
+            Align(
+              alignment: Alignment.centerLeft,
+              child: Wrap(
+                spacing: 10,
+                runSpacing: 10,
+                children: [
+                  GfPrimaryButton(
+                    label: pattern
+                        ? 'settings.lock.changePattern'.tr()
+                        : 'settings.lock.changePasscode'.tr(),
+                    icon: Icons.edit_outlined,
+                    onPressed: () => _open(AppLockEditorMode.change),
+                  ),
+                  GfSecondaryButton(
+                    label: 'settings.lock.newRecovery'.tr(),
+                    icon: Icons.key_outlined,
+                    onPressed: () => _open(AppLockEditorMode.newRecovery),
+                  ),
+                  GfDangerButton(
+                    label: 'settings.lock.turnOff'.tr(),
+                    icon: Icons.lock_open_outlined,
+                    onPressed: () => _open(AppLockEditorMode.disable),
+                  ),
+                ],
+              ),
             ),
           ],
         ],
@@ -203,14 +198,7 @@ class _BiometricToggle extends StatelessWidget {
           Expanded(
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(label, style: AppTypography.bodyMedium),
-                const SizedBox(height: 2),
-                Text(
-                  'settings.lock.biometricHint'.tr(),
-                  style: AppTypography.caption,
-                ),
-              ],
+              children: [Text(label, style: AppTypography.bodyMedium)],
             ),
           ),
           Switch(

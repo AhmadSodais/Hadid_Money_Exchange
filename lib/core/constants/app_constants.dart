@@ -17,6 +17,14 @@ abstract final class AppConstants {
   static const String updateManifestUrl =
       'https://raw.githubusercontent.com/AhmadSodais/Hadid_Money_Exchange/main/app-archive.json';
 
+  /// Firebase connection used by every install, so the login screen works
+  /// before anything is configured. Fill both from the Firebase console
+  /// (Realtime Database URL, and Project settings → Web API key). A link saved
+  /// in Settings → «لینک سرور Firebase» overrides these. Leave empty to
+  /// require that setup instead.
+  static const String firebaseDatabaseUrl = '';
+  static const String firebaseWebApiKey = '';
+
   static const String dataFolderName = 'data';
   static const String backupFolderName = 'backups';
   static const String excelExportFolderName = 'excel_exports';
@@ -31,7 +39,8 @@ abstract final class AppConstants {
   /// Calendar system: solar (default) | gregorian | lunar.
   static const String prefCalendarType = 'calendar_type';
 
-  /// User id of the last successful login; absent until the first login.
+  /// User id kept signed in across launches. Set on sign-in, removed on sign-out
+  /// or switch user; absent when nobody is signed in.
   static const String prefSignedInUserId = 'signed_in_user_id';
 
   /// App lock (passcode or pattern). Values are salted PBKDF2 hashes.

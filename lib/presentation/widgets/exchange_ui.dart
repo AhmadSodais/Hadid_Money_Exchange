@@ -83,68 +83,82 @@ mixin RevisionReload<T extends StatefulWidget> on State<T> {
 ///  8. status — [LedgerColumn.status]
 ///  9. row actions — [LedgerColumn.actions]
 class LedgerColumn {
-  const LedgerColumn(this.label, {this.flex = 1, this.numeric = false, this.width});
+  const LedgerColumn(this.label, {this.flex = 1, this.numeric = false, this.width, this.icon});
 
   const LedgerColumn.date([this.label = 'تاریخ'])
       : flex = 1,
         numeric = false,
-        width = GfColumnWidth.date;
+        width = GfColumnWidth.date,
+        icon = null;
 
   const LedgerColumn.dateTime([this.label = 'زمان'])
       : flex = 1,
         numeric = false,
-        width = GfColumnWidth.dateTime;
+        width = GfColumnWidth.dateTime,
+        icon = null;
 
   const LedgerColumn.reference([this.label = 'شماره سند'])
       : flex = 1,
         numeric = false,
-        width = GfColumnWidth.reference;
+        width = GfColumnWidth.reference,
+        icon = null;
 
   const LedgerColumn.code([this.label = 'کد'])
       : flex = 1,
         numeric = false,
-        width = GfColumnWidth.code;
+        width = GfColumnWidth.code,
+        icon = null;
 
   const LedgerColumn.primary(this.label)
       : flex = GfColumnFlex.primary,
         numeric = false,
-        width = null;
+        width = null,
+        icon = null;
 
   const LedgerColumn.text(this.label)
       : flex = GfColumnFlex.text,
         numeric = false,
-        width = null;
+        width = null,
+        icon = null;
 
   const LedgerColumn.description(this.label)
       : flex = GfColumnFlex.description,
         numeric = false,
-        width = null;
+        width = null,
+        icon = null;
 
   /// Short integers: counts, decimal places, sizes.
   const LedgerColumn.number(this.label)
       : flex = GfColumnFlex.number,
         numeric = true,
-        width = null;
+        width = null,
+        icon = null;
 
   const LedgerColumn.amount(this.label)
       : flex = GfColumnFlex.amount,
         numeric = true,
-        width = null;
+        width = null,
+        icon = null;
 
   const LedgerColumn.status([this.label = 'وضعیت'])
       : flex = 1,
         numeric = false,
-        width = GfColumnWidth.status;
+        width = GfColumnWidth.status,
+        icon = null;
 
   const LedgerColumn.actions({this.width = GfColumnWidth.menu})
       : label = '',
         flex = 1,
-        numeric = false;
+        numeric = false,
+        icon = null;
 
   final String label;
   final int flex;
   final bool numeric;
   final double? width;
+
+  /// Optional small icon shown before the header label.
+  final IconData? icon;
 
   AlignmentDirectional get _alignment =>
       numeric ? AlignmentDirectional.centerEnd : AlignmentDirectional.centerStart;
@@ -154,6 +168,7 @@ class LedgerColumn {
         flex: flex,
         width: width,
         alignment: _alignment,
+        icon: icon,
       );
 
   Widget cell(Widget child) {
@@ -214,6 +229,7 @@ class LedgerTable extends StatelessWidget {
     this.titleCount,
     this.subtitle,
     this.actions = const [],
+    this.stackActions,
     this.tabs,
     this.itemLabel = 'ردیف',
     this.minWidth,
@@ -227,6 +243,7 @@ class LedgerTable extends StatelessWidget {
     this.rowNumberLabel,
     this.fixedRows,
     this.totalRow,
+    this.rowHeightOf,
   }) : assert(totalRow == null || shrinkWrap);
 
   final List<LedgerColumn> columns;
@@ -242,6 +259,9 @@ class LedgerTable extends StatelessWidget {
   final int? titleCount;
   final String? subtitle;
   final List<Widget> actions;
+
+  /// See [GfDataTable.stackActions]; ignored for [shrinkWrap] tables.
+  final bool? stackActions;
   final Widget? tabs;
   final String itemLabel;
   final double? minWidth;
@@ -258,6 +278,10 @@ class LedgerTable extends StatelessWidget {
   final String Function(int index)? rowNumberLabel;
   final int? fixedRows;
 
+  /// Custom height for a row (shrink-wrapped tables only), e.g. when a cell
+  /// stacks several lines.
+  final double? Function(int index)? rowHeightOf;
+
   List<Widget> _cells(List<Widget> cells) => [
         for (var c = 0; c < columns.length; c++)
           columns[c].cell(c < cells.length ? cells[c] : const SizedBox.shrink()),
@@ -266,6 +290,7 @@ class LedgerTable extends StatelessWidget {
   Widget _row(BuildContext context, int i) {
     return GfTableRow(
       onTap: onTapRow == null ? null : () => onTapRow!(i),
+      height: rowHeightOf?.call(i),
       children: _cells(rows[i]),
     );
   }
@@ -297,6 +322,7 @@ class LedgerTable extends StatelessWidget {
       titleCount: titleCount,
       subtitle: subtitle,
       actions: actions,
+      stackActions: stackActions,
       tabs: tabs,
       isLoading: isLoading,
       minWidth: minWidth == null ? null : gfTableMinWidth(context, preferred: minWidth!),
@@ -377,6 +403,7 @@ class _CompactLedgerTableState extends State<_CompactLedgerTable> {
     if (!widget.showRowNumbers) return row;
     return GfTableRow(
       onTap: row.onTap,
+      height: row.height,
       children: [
         SizedBox(
           width: _numberWidth,
@@ -410,9 +437,22 @@ class _CompactLedgerTableState extends State<_CompactLedgerTable> {
         textAlign: c.numeric ? TextAlign.end : TextAlign.start,
         style: headerStyle,
       );
+      final icon = c.icon;
       final padded = Padding(
         padding: const EdgeInsets.symmetric(horizontal: kGfCellPadding),
-        child: SizedBox(width: double.infinity, child: text),
+        child: icon == null
+            ? SizedBox(width: double.infinity, child: text)
+            : Align(
+                alignment: c._alignment,
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(icon, size: 15, color: headerStyle.color),
+                    const SizedBox(width: 6),
+                    Flexible(child: text),
+                  ],
+                ),
+              ),
       );
       return c.width != null ? SizedBox(width: c.width, child: padded) : Expanded(flex: c.flex, child: padded);
     }
@@ -693,6 +733,7 @@ class AmountField extends StatelessWidget {
     this.allowNegative = false,
     this.errorText,
     this.hint,
+    this.numberMode = false,
   });
 
   final TextEditingController controller;
@@ -703,6 +744,9 @@ class AmountField extends StatelessWidget {
   final String? errorText;
   final String? hint;
 
+  /// Left-to-right number entry with thousands separators while typing.
+  final bool numberMode;
+
   @override
   Widget build(BuildContext context) {
     return GfTextField(
@@ -711,6 +755,7 @@ class AmountField extends StatelessWidget {
       enabled: enabled,
       hint: hint ?? '0',
       errorText: errorText,
+      numberMode: numberMode,
       keyboardType: TextInputType.numberWithOptions(decimal: true, signed: allowNegative),
       inputFormatters: [
         if (!allowNegative) FilteringTextInputFormatter.deny(RegExp('-')),
@@ -919,7 +964,8 @@ class _CustomerPickerFieldState extends State<CustomerPickerField> with Revision
 Future<String?> askReason(
   BuildContext context, {
   required String title,
-  required String message,
+  String? message,
+  String? subtitle = 'ثبت دلیل برای سوابق ممیزی الزامی است.',
   String confirmLabel = 'تأیید',
   bool danger = true,
 }) {
@@ -938,7 +984,7 @@ Future<String?> askReason(
           icon: danger ? Icons.warning_amber_rounded : Icons.edit_note_outlined,
           iconColor: danger ? AppColors.error : AppColors.primary,
           title: title,
-          subtitle: 'ثبت دلیل برای سوابق ممیزی الزامی است.',
+          subtitle: subtitle,
           cancelLabel: 'انصراف',
           onCancel: () => Navigator.of(ctx).pop(),
           primaryLabel: confirmLabel,
@@ -950,11 +996,13 @@ Future<String?> askReason(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             mainAxisSize: MainAxisSize.min,
             children: [
-              DialogInfoBanner(
-                message: message,
-                tone: danger ? DialogBannerTone.warning : DialogBannerTone.info,
-              ),
-              const SizedBox(height: 14),
+              if (message != null && message.trim().isNotEmpty) ...[
+                DialogInfoBanner(
+                  message: message,
+                  tone: danger ? DialogBannerTone.warning : DialogBannerTone.info,
+                ),
+                const SizedBox(height: 14),
+              ],
               GfTextField(
                 controller: controller,
                 label: 'دلیل',

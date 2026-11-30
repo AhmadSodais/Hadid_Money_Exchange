@@ -2,9 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
 import '../../application/rate_service.dart';
-import '../../core/constants/app_assets.dart';
 import '../../core/theme/app_colors.dart';
-import '../../core/theme/app_spacing.dart';
 import '../../core/theme/app_typography.dart';
 import '../../core/utils/formatters.dart';
 import '../../core/widgets/widgets.dart';
@@ -28,8 +26,15 @@ class RatesPage extends StatefulWidget {
 }
 
 class _RatesPageState extends State<RatesPage> with RevisionReload {
+  final _search = TextEditingController();
   bool _loading = true;
   List<BoardRate> _board = const [];
+
+  @override
+  void dispose() {
+    _search.dispose();
+    super.dispose();
+  }
 
   @override
   Future<void> reload() async {
@@ -41,74 +46,92 @@ class _RatesPageState extends State<RatesPage> with RevisionReload {
     });
   }
 
+  /// Board rows matching the search text (currency name or code).
+  List<BoardRate> _filtered(AppSession s) {
+    final q = _search.text.trim().toLowerCase();
+    if (q.isEmpty) return _board;
+    bool hit(String code) {
+      final c = s.currency(code);
+      return code.toLowerCase().contains(q) || (c?.nameFa.toLowerCase().contains(q) ?? false);
+    }
+
+    return [
+      for (final r in _board)
+        if (hit(r.base) || hit(r.quote)) r,
+    ];
+  }
+
+  String _name(AppSession s, String code) => s.currency(code)?.nameFa ?? code;
+
   @override
   Widget build(BuildContext context) {
     final s = context.watch<AppSession>();
     final canManage = s.can(Permissions.ratesManage);
+    final rows = _filtered(s);
     return PageScaffold(
       title: 'نرخ ارز',
-      subtitle: 'قرارداد نرخ: ۱ واحد ارز مبدأ = R واحد ارز مقابل. نرخ خرید و فروش جداگانه ثبت می‌شود.',
+      searchController: _search,
+      searchHint: 'جستجوی ارز…',
+      onSearch: (_) => setState(() {}),
       actions: [
         if (canManage)
           GfPrimaryButton(
             label: 'ثبت نرخ',
-            icon: Icons.add_chart,
+            icon: Icons.add,
             onPressed: () => _RateDialog.show(context),
           ),
       ],
-      body: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          Row(
-            children: [
-              GfCountBox(label: 'جفت ارزهای فعال', count: _board.length, icon: AppAssets.currenciesFilled),
-            ],
-          ),
-          const SizedBox(height: AppSpacing.sm),
-          Expanded(
-            child: LedgerTable(
-              title: 'تابلوی نرخ',
-              subtitle: 'برای دیدن سابقه نرخ، روی ردیف کلیک کنید.',
-              isLoading: _loading,
-              minWidth: 900,
-              itemLabel: 'نرخ',
-              emptyText: 'هنوز نرخی ثبت نشده است.',
-              emptyHint: 'نرخ‌ها هرگز به‌صورت پیش‌فرض در برنامه تعیین نمی‌شوند.',
-              columns: const [
-                LedgerColumn.dateTime('زمان ثبت'),
-                LedgerColumn.text('ارز مبدأ'),
-                LedgerColumn.text('ارز مقابل'),
-                LedgerColumn.amount('نرخ خرید'),
-                LedgerColumn.amount('نرخ فروش'),
-                LedgerColumn.actions(),
-              ],
-              rows: [
-                for (final r in _board)
-                  [
-                    Text(DateFormatFa.dateTime(r.effectiveAt), style: AppTypography.body),
-                    Text(s.currency(r.base)?.nameFa ?? r.base, style: AppTypography.bodyMedium),
-                    Text(s.currency(r.quote)?.nameFa ?? r.quote, style: AppTypography.body),
-                    Text(MoneyFormat.decimal(r.buyRate), textDirection: TextDirection.ltr, style: AppTypography.bodyMedium),
-                    Text(MoneyFormat.decimal(r.sellRate), textDirection: TextDirection.ltr, style: AppTypography.bodyMedium),
-                    LedgerRowMenu(
-                      onSelected: (a) {
-                        if (a == 'edit') {
-                          _RateDialog.show(context, base: s.currency(r.base), quote: s.currency(r.quote), current: r);
-                        } else {
-                          _HistoryDialog.show(context, r.base, r.quote);
-                        }
-                      },
-                      items: [
-                        if (canManage) gfPopupMenuItem(value: 'edit', label: 'ثبت نرخ جدید'),
-                        gfPopupMenuItem(value: 'history', label: 'سابقه نرخ'),
-                      ],
-                    ),
-                  ],
-              ],
-              onTapRow: (i) => _HistoryDialog.show(context, _board[i].base, _board[i].quote),
-            ),
-          ),
+      body: LedgerTable(
+        title: 'کل نرخ‌ها: ${rows.length}',
+        isLoading: _loading,
+        minWidth: 900,
+        itemLabel: 'رکورد',
+        emptyText: _board.isEmpty ? 'هنوز نرخی ثبت نشده است.' : 'نرخی یافت نشد.',
+        emptyHint: _board.isEmpty && canManage ? 'برای شروع، «ثبت نرخ» را بزنید.' : null,
+        columns: const [
+          LedgerColumn.primary('جفت ارز'),
+          LedgerColumn.amount('نرخ خرید'),
+          LedgerColumn.amount('نرخ فروش'),
+          LedgerColumn.dateTime('آخرین ثبت'),
+          LedgerColumn.actions(),
         ],
+        rows: [
+          for (final r in rows)
+            [
+              Text(
+                '${_name(s, r.base)}  ←  ${_name(s, r.quote)}',
+                style: AppTypography.bodyMedium,
+              ),
+              Text(
+                MoneyFormat.decimal(r.buyRate),
+                textDirection: TextDirection.ltr,
+                style: AppTypography.bodySemiBold.copyWith(color: AppColors.success),
+              ),
+              Text(
+                MoneyFormat.decimal(r.sellRate),
+                textDirection: TextDirection.ltr,
+                style: AppTypography.bodySemiBold.copyWith(color: AppColors.info),
+              ),
+              Text(
+                DateFormatFa.dateTime(r.effectiveAt),
+                style: AppTypography.body.copyWith(color: AppColors.textSecondary),
+              ),
+              LedgerRowMenu(
+                onSelected: (a) {
+                  if (a == 'edit') {
+                    _RateDialog.show(context, base: s.currency(r.base), quote: s.currency(r.quote), current: r);
+                  } else {
+                    _HistoryDialog.show(context, r.base, r.quote);
+                  }
+                },
+                items: [
+                  if (canManage) gfPopupMenuItem(value: 'edit', label: 'ثبت نرخ جدید'),
+                  gfPopupMenuItem(value: 'history', label: 'سابقه نرخ'),
+                ],
+              ),
+            ],
+        ],
+        onTapRow: (i) => _HistoryDialog.show(context, rows[i].base, rows[i].quote),
       ),
     );
   }
@@ -157,6 +180,10 @@ class _RateDialogState extends State<_RateDialog> {
       GfToast.error(context, 'ارزها و هر دو نرخ را وارد کنید.');
       return;
     }
+    if (base.code == quote.code) {
+      GfToast.error(context, 'دو ارز متفاوت انتخاب کنید.');
+      return;
+    }
     setState(() => _saving = true);
     final s = context.read<AppSession>();
     final ok = await runAction(
@@ -178,7 +205,6 @@ class _RateDialogState extends State<_RateDialog> {
       icon: Icons.show_chart,
       iconColor: AppColors.primary,
       title: widget.current == null ? 'ثبت نرخ ارز' : 'ثبت نرخ جدید',
-      subtitle: 'نرخ قبلی در سابقه می‌ماند و معاملات ثبت‌شده تغییر نمی‌کنند.',
       cancelLabel: 'انصراف',
       onCancel: () => Navigator.of(context).pop(),
       primaryLabel: 'ثبت',
@@ -211,14 +237,15 @@ class _RateDialogState extends State<_RateDialog> {
                 controller: _sell,
                 textAlign: TextAlign.end,
                 inputFormatters: const [ThousandsSeparatorInputFormatter()],
+                onChanged: (_) => setState(() {}),
               ),
             ],
           ),
           if (_base != null && _quote != null) ...[
             const SizedBox(height: 14),
             DialogInfoBanner(
-              message: '۱ ${_base!.nameFa} = ${_buy.text.isEmpty ? 'R' : _buy.text} ${_quote!.nameFa} '
-                  '(حداکثر ${_base!.rateScale} رقم اعشار)',
+              message: 'خرید: ۱ ${_base!.nameFa} = ${_buy.text.isEmpty ? '—' : _buy.text} ${_quote!.nameFa}\n'
+                  'فروش: ۱ ${_base!.nameFa} = ${_sell.text.isEmpty ? '—' : _sell.text} ${_quote!.nameFa}',
             ),
           ],
         ],

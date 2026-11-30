@@ -103,6 +103,15 @@ class GfPrimaryButton extends StatelessWidget {
         padding: compact
             ? const EdgeInsets.symmetric(horizontal: 10)
             : null,
+      ).copyWith(
+        // A busy button is disabled, which would turn it into the dark
+        // "disabled" fill and hide the dark spinner. Keep the lime fill.
+        backgroundColor: isLoading
+            ? WidgetStatePropertyAll(AppColors.primary)
+            : null,
+        foregroundColor: isLoading
+            ? WidgetStatePropertyAll(AppColors.onPrimary)
+            : null,
       ),
       child: child,
     );
@@ -292,10 +301,11 @@ class _ButtonLabel extends StatelessWidget {
   Widget build(BuildContext context) {
     if (isLoading) {
       return SizedBox(
-        width: 18,
-        height: 18,
+        width: 20,
+        height: 20,
         child: CircularProgressIndicator(
-          strokeWidth: 2,
+          strokeWidth: 2.5,
+          strokeCap: StrokeCap.round,
           color: spinnerColor,
         ),
       );

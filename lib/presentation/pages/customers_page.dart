@@ -4,14 +4,11 @@ import 'package:provider/provider.dart';
 
 import '../../application/customer_service.dart';
 import '../../application/read_models.dart';
-import '../../core/constants/app_assets.dart';
 import '../../core/constants/app_routes.dart';
 import '../../core/theme/app_colors.dart';
-import '../../core/theme/app_spacing.dart';
 import '../../core/theme/app_typography.dart';
 import '../../core/widgets/widgets.dart';
 import '../../domain/security/permissions.dart';
-import '../format/money_format.dart';
 import '../session/app_session.dart';
 import '../widgets/app_shell.dart';
 import '../widgets/exchange_ui.dart';
@@ -28,7 +25,6 @@ class _CustomersPageState extends State<CustomersPage> with RevisionReload {
   bool _includeInactive = false;
   bool _loading = true;
   List<CustomerRecord> _customers = const [];
-  // ignore: unused_field
   Map<int, Map<String, int>> _positions = const {};
 
   @override
@@ -91,75 +87,77 @@ class _CustomersPageState extends State<CustomersPage> with RevisionReload {
     }
   }
 
+  /// Plain status text and colour for a customer row, describing the
+  /// relationship with the customer in simple words (no amounts shown).
+  (String, Color) _statusOf(CustomerRecord c) {
+    if (c.isWalkIn) return ('بدون حساب', AppColors.textSecondary);
+    if (!c.isActive) {
+      return (c.status == 'anonymized' ? 'اطلاعات حذف شده' : 'غیرفعال', AppColors.textMuted);
+    }
+    final values = (_positions[c.id] ?? const <String, int>{}).values;
+    if (values.any((v) => v < 0)) return ('او به ما بدهکار است', AppColors.warning);
+    if (values.any((v) => v > 0)) return ('ما به او بدهکاریم', AppColors.success);
+    return ('حساب صاف است', AppColors.textSecondary);
+  }
+
   @override
   Widget build(BuildContext context) {
     final s = context.watch<AppSession>();
     final canManage = s.can(Permissions.customersManage);
     return PageScaffold(
       title: 'مشتریان',
-      subtitle: 'مثبت = صرافی به مشتری بدهکار است (طلب مشتری) — منفی = مشتری به صرافی بدهکار است',
       searchController: _search,
-      searchHint: 'نام، شماره تماس، کد یا شماره مشتری',
+      searchHint: 'جستجوی مشتریان…',
       onSearch: (_) => reload(),
       actions: [
         if (canManage)
           GfPrimaryButton(
-            label: 'مشتری جدید',
-            icon: Icons.person_add_alt,
+            label: 'افزودن مشتری',
+            icon: Icons.add,
             onPressed: () => CustomerEditDialog.show(context),
           ),
       ],
       body: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          Row(
-            crossAxisAlignment: CrossAxisAlignment.end,
-            children: [
-              GfCountBox(label: 'تعداد مشتریان', count: _customers.length, icon: AppAssets.customerFilled),
-              const SizedBox(width: 12),
-              Expanded(
-                child: SingleChildScrollView(
-                  scrollDirection: Axis.horizontal,
-                  child: Row(
-                    children: [
-                      GfFilterChip(
-                        label: 'مشتریان فعال',
-                        selected: !_includeInactive,
-                        onTap: () {
-                          setState(() => _includeInactive = false);
-                          reload();
-                        },
-                      ),
-                      const SizedBox(width: 8),
-                      GfFilterChip(
-                        label: 'همه (با غیرفعال‌ها)',
-                        selected: _includeInactive,
-                        onTap: () {
-                          setState(() => _includeInactive = true);
-                          reload();
-                        },
-                      ),
-                    ],
-                  ),
-                ),
-              ),
-            ],
-          ),
-          const SizedBox(height: AppSpacing.sm),
           Expanded(
             child: LedgerTable(
-              title: 'فهرست مشتریان',
+              title: 'کل مشتریان: ${_customers.length}',
               isLoading: _loading,
-              minWidth: 1000,
-              itemLabel: 'مشتری',
+              minWidth: 900,
+              itemLabel: 'رکورد',
               emptyText: 'مشتری یافت نشد.',
-              emptyHint: canManage ? 'برای شروع، «مشتری جدید» را بزنید.' : null,
+              emptyHint: canManage ? 'برای شروع، «افزودن مشتری» را بزنید.' : null,
               rowNumberLabel: _rowNumberLabel,
+              actions: [
+                GfMenuFilter<bool>(
+                  value: _includeInactive,
+                  width: 190,
+                  options: const [
+                    GfMenuFilterOption(
+                      value: false,
+                      label: 'مشتریان فعال',
+                      icon: Icons.person_outline,
+                      subtitle: 'فقط مشتریان فعال',
+                    ),
+                    GfMenuFilterOption(
+                      value: true,
+                      label: 'همه مشتریان',
+                      icon: Icons.groups_outlined,
+                      subtitle: 'همراه با غیرفعال‌ها',
+                    ),
+                  ],
+                  onChanged: (v) {
+                    setState(() => _includeInactive = v);
+                    reload();
+                  },
+                ),
+              ],
               columns: const [
                 LedgerColumn.code(),
                 LedgerColumn.primary('نام'),
-                LedgerColumn.text('شماره تماس'),
-                // LedgerColumn.description('حساب‌ها'),
+                LedgerColumn.text('تلفن'),
+                LedgerColumn.description('آدرس'),
                 LedgerColumn.status(),
                 LedgerColumn.actions(),
               ],
@@ -168,17 +166,9 @@ class _CustomersPageState extends State<CustomersPage> with RevisionReload {
                   [
                     Text(c.code, style: AppTypography.caption),
                     Text(c.name, style: AppTypography.bodyMedium),
-                    Text(c.phone ?? '—', textDirection: TextDirection.ltr, style: AppTypography.body),
-                    // _PositionsCell(positions: _positions[c.id] ?? const {}, session: s),
-                    Text(
-                      c.isWalkIn
-                          ? 'متفرقه'
-                          : (c.isActive ? 'فعال' : (c.status == 'anonymized' ? 'بی‌نام‌شده' : 'غیرفعال')),
-                      style: AppTypography.caption.copyWith(
-                        color: c.isActive ? AppColors.success : AppColors.textMuted,
-                        fontWeight: FontWeight.w600,
-                      ),
-                    ),
+                    _mutedText(c.phone, ltr: true),
+                    _mutedText(c.address),
+                    _statusText(_statusOf(c)),
                     LedgerRowMenu(
                       onSelected: (a) => _onAction(a, c),
                       items: [
@@ -204,41 +194,22 @@ class _CustomersPageState extends State<CustomersPage> with RevisionReload {
   }
 }
 
-// ignore: unused_element
-class _PositionsCell extends StatelessWidget {
-  const _PositionsCell({required this.positions, required this.session});
+/// Plain table text; a missing value shows a muted dash.
+Widget _mutedText(String? value, {bool ltr = false}) {
+  final text = value?.trim() ?? '';
+  if (text.isEmpty) return Text('—', style: AppTypography.body.copyWith(color: AppColors.textMuted));
+  return Text(text, textDirection: ltr ? TextDirection.ltr : null, style: AppTypography.body);
+}
 
-  final Map<String, int> positions;
-  final AppSession session;
-
-  @override
-  Widget build(BuildContext context) {
-    if (positions.isEmpty) return Text('تسویه', style: AppTypography.caption);
-    final codes = positions.keys.toList()
-      ..sort((a, b) => (session.currency(a)?.sortOrder ?? 99).compareTo(session.currency(b)?.sortOrder ?? 99));
-    String line(String code) =>
-        '${session.currency(code)?.nameFa ?? code}: ${MoneyFormat.amount(positions[code]!, session.currency(code))}';
-    return Tooltip(
-      message: codes.map(line).join('\n'),
-      child: Text.rich(
-        TextSpan(
-          children: [
-            for (var i = 0; i < codes.length; i++) ...[
-              if (i > 0) const TextSpan(text: '   '),
-              TextSpan(
-                text: line(codes[i]),
-                style: TextStyle(color: positions[codes[i]]! > 0 ? AppColors.success : AppColors.error),
-              ),
-            ],
-          ],
-        ),
-        maxLines: 1,
-        overflow: TextOverflow.ellipsis,
-        style: AppTypography.caption.copyWith(fontWeight: FontWeight.w600),
+/// Coloured status label (text only, as in the reference design).
+Widget _statusText((String, Color) status) => Text(
+      status.$1,
+      style: AppTypography.caption.copyWith(
+        color: status.$2,
+        fontWeight: FontWeight.w600,
+        fontSize: 13,
       ),
     );
-  }
-}
 
 class CustomerEditDialog extends StatefulWidget {
   const CustomerEditDialog({super.key, this.existing});
@@ -331,12 +302,6 @@ class _CustomerEditDialogState extends State<CustomerEditDialog> {
           GfTextField(label: 'آدرس', controller: _address),
           const SizedBox(height: 14),
           GfTextField(label: 'یادداشت', controller: _notes, minLines: 2, maxLines: 3),
-          if (existing == null) ...[
-            const SizedBox(height: 14),
-            const DialogInfoBanner(
-              message: 'کد مشتری به‌صورت خودکار ساخته می‌شود و قابل تغییر نیست.',
-            ),
-          ],
         ],
       ),
     );

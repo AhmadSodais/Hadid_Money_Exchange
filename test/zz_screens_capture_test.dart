@@ -77,8 +77,12 @@ void main() {
     }
   }
 
+  // A screenshot generator, not a check: it has no stored reference images, so it
+  // would fail every normal run. Opt in with:
+  //   flutter test test/zz_screens_capture_test.dart --dart-define=CAPTURE_SHOTS=true --update-goldens
+  const capture = bool.fromEnvironment('CAPTURE_SHOTS');
   for (final size in const [Size(1600, 1000), Size(1100, 900)]) {
-    testWidgets('capture ${size.width.toInt()}', (tester) async {
+    testWidgets('capture ${size.width.toInt()}', skip: !capture, (tester) async {
       tester.view.physicalSize = size;
       tester.view.devicePixelRatio = 1;
       addTearDown(tester.view.resetPhysicalSize);

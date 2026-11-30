@@ -6,10 +6,10 @@ import 'package:desktop_updater/updater_controller.dart';
 import 'package:flutter/material.dart';
 
 import '../../core/constants/app_constants.dart';
+import '../../core/theme/app_colors.dart';
+import '../../core/theme/app_radius.dart';
 import '../../core/theme/app_typography.dart';
 import '../../core/widgets/widgets.dart';
-import 'exchange_ui.dart';
-import 'settings_kit.dart';
 
 enum _CheckState { notChecked, upToDate, failed, available }
 
@@ -61,8 +61,10 @@ class _AppUpdateCardState extends State<AppUpdateCard> {
     super.initState();
     // Null URL: no automatic check. The controller is only armed with the
     // real manifest URL after a manual check finds a published update.
-    _updater = DesktopUpdaterController(appArchiveUrl: null, localization: _localization)
-      ..addListener(_onUpdaterChanged);
+    _updater = DesktopUpdaterController(
+      appArchiveUrl: null,
+      localization: _localization,
+    )..addListener(_onUpdaterChanged);
   }
 
   @override
@@ -86,14 +88,20 @@ class _AppUpdateCardState extends State<AppUpdateCard> {
       if (!mounted) return;
       if (item == null) {
         setState(() => _state = _CheckState.upToDate);
-        GfToast.success(context, 'برنامه به‌روز است؛ نسخه جدیدی منتشر نشده است.');
+        GfToast.success(
+          context,
+          'برنامه به‌روز است؛ نسخه جدیدی منتشر نشده است.',
+        );
       } else {
         setState(() {
           _state = _CheckState.available;
           _foundVersion = item.version;
         });
         _armUpdater();
-        GfToast.success(context, 'نسخه جدید ${item.version} یافت شد؛ از کارت زیر آن را دانلود کنید.');
+        GfToast.success(
+          context,
+          'نسخه جدید ${item.version} یافت شد؛ از کارت زیر آن را دانلود کنید.',
+        );
       }
     } catch (e) {
       if (!mounted) return;
@@ -104,7 +112,10 @@ class _AppUpdateCardState extends State<AppUpdateCard> {
       final message = switch (e) {
         _ when text.contains('HTTP 404') =>
           'فایل به‌روزرسانی هنوز در مخزن برنامه منتشر نشده است (app-archive.json یافت نشد).',
-        _ when e is SocketException || text.contains('SocketException') || text.contains('Failed host lookup') =>
+        _
+            when e is SocketException ||
+                text.contains('SocketException') ||
+                text.contains('Failed host lookup') =>
           'بررسی به‌روزرسانی انجام نشد؛ به اینترنت دسترسی نیست.',
         _ => 'بررسی به‌روزرسانی انجام نشد. دوباره تلاش کنید.',
       };
@@ -125,15 +136,12 @@ class _AppUpdateCardState extends State<AppUpdateCard> {
   void _armUpdater() {
     if (_updater.appArchiveUrl != null) return;
     DesktopUpdaterController? next;
-    runZonedGuarded(
-      () {
-        next = DesktopUpdaterController(
-          appArchiveUrl: Uri.parse(AppConstants.updateManifestUrl),
-          localization: _localization,
-        );
-      },
-      (error, stack) => debugPrint('desktop_updater check failed: $error'),
-    );
+    runZonedGuarded(() {
+      next = DesktopUpdaterController(
+        appArchiveUrl: Uri.parse(AppConstants.updateManifestUrl),
+        localization: _localization,
+      );
+    }, (error, stack) => debugPrint('desktop_updater check failed: $error'));
     final created = next;
     if (created == null) return;
     _updater.removeListener(_onUpdaterChanged);
@@ -142,56 +150,93 @@ class _AppUpdateCardState extends State<AppUpdateCard> {
     if (mounted) setState(() {});
   }
 
+  /// Result of the last manual check, shown next to the button.
+  Widget? _statusBadge() {
+    if (_updater.needUpdate || _state == _CheckState.available) {
+      final v = _foundVersion;
+      return GfStatusBadge(
+        label: v == null || v.isEmpty ? 'نسخه جدید' : 'نسخه جدید $v',
+        color: AppColors.info,
+      );
+    }
+    return switch (_state) {
+      _CheckState.upToDate => GfStatusBadge(
+        label: 'به‌روز است',
+        color: AppColors.success,
+      ),
+      _CheckState.failed => GfStatusBadge(
+        label: 'بررسی نشد',
+        color: AppColors.warning,
+      ),
+      _ => null,
+    };
+  }
+
   @override
   Widget build(BuildContext context) {
-    return SettingsSectionCard(
-      icon: Icons.system_update_alt_outlined,
-      title: 'به‌روزرسانی برنامه',
-      padding: widget.padding,
-      footer: const SettingsFooterNote(
-        'به‌روزرسانی فقط زمانی به شما پیشنهاد می‌شود که نسخه تازه‌ای رسماً منتشر شده باشد؛ '
-        'تا آن زمان نتیجه بررسی «به‌روز است» خواهد بود. برای بررسی و دانلود، اتصال اینترنت لازم است.',
-        warning: false,
+    final badge = _statusBadge();
+    return Container(
+      width: double.infinity,
+      padding: EdgeInsets.all(widget.padding),
+      decoration: BoxDecoration(
+        color: AppColors.card,
+        borderRadius: AppRadius.card,
+        border: Border.all(color: AppColors.border),
       ),
-      actions: [
-        GfPrimaryButton(
-          label: _checking ? 'در حال بررسی…' : 'بررسی به‌روزرسانی',
-          icon: Icons.refresh_rounded,
-          isLoading: _checking,
-          onPressed: _checking ? null : _check,
-        ),
-      ],
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          SettingsStatusLine(
-            icon: Icons.verified_outlined,
-            label: 'نسخه فعلی برنامه',
-            value: '${AppConstants.appVersion}+${AppConstants.appBuildNumber}',
-            ok: true,
+          Row(
+            children: [
+              Container(
+                width: 48,
+                height: 48,
+                decoration: BoxDecoration(
+                  color: AppColors.primarySoft,
+                  borderRadius: AppRadius.input,
+                ),
+                child: Icon(
+                  Icons.system_update_alt_outlined,
+                  size: 24,
+                  color: AppColors.primary,
+                ),
+              ),
+              const SizedBox(width: 14),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      'نسخه فعلی',
+                      style: AppTypography.caption.copyWith(
+                        color: AppColors.textSecondary,
+                      ),
+                    ),
+                    Text(
+                      '${AppConstants.appVersion}+${AppConstants.appBuildNumber}',
+                      textDirection: TextDirection.ltr,
+                      style: AppTypography.sectionTitle.copyWith(
+                        fontSize: 22,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              if (badge != null) ...[badge, const SizedBox(width: 12)],
+              GfPrimaryButton(
+                label: _checking ? 'در حال بررسی…' : 'بررسی به‌روزرسانی',
+                icon: Icons.refresh_rounded,
+                isLoading: _checking,
+                onPressed: _checking ? null : _check,
+              ),
+            ],
           ),
-          const SizedBox(height: 12),
-          Text(
-            'اگر نسخه تازه‌ای از برنامه منتشر شده باشد، پس از بررسی، کارت دانلود و نصب '
-            'در همین بخش نمایش داده می‌شود و می‌توانید برنامه را از همین‌جا به‌روز کنید.',
-            style: AppTypography.caption,
-          ),
-          if (_state == _CheckState.upToDate && !_updater.needUpdate) ...[
-            const SizedBox(height: 12),
-            const InfoBanner('برنامه به‌روز است و نسخه تازه‌ای منتشر نشده است.', tone: BannerTone.success),
-          ],
           if (_state == _CheckState.failed) ...[
             const SizedBox(height: 12),
-            InfoBanner(
+            Text(
               _failureMessage ?? 'بررسی به‌روزرسانی انجام نشد.',
-              tone: BannerTone.warning,
-            ),
-          ],
-          if (_state == _CheckState.available && !_updater.needUpdate) ...[
-            const SizedBox(height: 12),
-            InfoBanner(
-              'نسخه جدید ${_foundVersion ?? ''} یافت شد؛ کارت دانلود در حال آماده‌سازی است…',
-              tone: BannerTone.info,
+              style: AppTypography.caption.copyWith(color: AppColors.warning),
             ),
           ],
           // Renders nothing until the controller reports a published update;

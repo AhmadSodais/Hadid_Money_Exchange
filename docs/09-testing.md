@@ -36,8 +36,16 @@ The test log contains Easy Localization warnings about `settings.lock.*` keys. T
 | `test/app_lock_screen_test.dart` | 7 | Unlock by passcode, wrong passcode, extra digits ignored, Persian digits, recovery code resets the passcode |
 | `test/day_night_transition_test.dart` | 6 | Theme switching |
 | `test/gf_scroll_behavior_test.dart` | 4 | Desktop scrolling behavior |
+| `test/qa/math_oracle_test.dart` | 49 | QA layer 1. Decimal parsing, add/sub/mul/compare, rescale and divide in every rounding mode (ties, negatives), 12,000 random conversions, the `10^15` cap, rate validation and reciprocal tolerance, all checked against an independent `BigInt` oracle (`test/support/oracle.dart`) |
+| `test/qa/ledger_fuzz_test.dart` | 6 seeds | QA layers 2-4. Model-based differential fuzzing. Random buys, sells (cash or customer settled, with fees), receipts, payments, expenses, adjustments, capital, reversals, deletes, edits, idempotent replays and invalid inputs run against the real app and a separate in-memory model. After every step it compares per-account and per-currency totals, cash by date, customer positions, the journal, statements, trial balance, income and expense, exchange activity and reconciliation. Every rejection reason is checked. `--dart-define=QA_OPS=400` runs longer |
+| `test/qa/security_matrix_test.dart` | 53 | QA layer 5. Every sensitive service call is denied for an actor holding all permissions except the one it needs (and the ledger is unchanged), and allowed for an actor holding only that one. Seeded roles via real login. Login lockout after 5 failures, lock expiry, no user enumeration, hashed passwords, password change, login audit |
+| `test/qa/ui_data_entry_test.dart` | 16 sections | QA layer 6. Types into the real exchange, cash and customer screens, confirms the dialogs, then checks the database against hand-computed values. Also checks refusals: empty form, zero, overdraft, too many decimals, cancelled confirmation |
+
+`test/zz_screens_capture_test.dart` only generates screenshots. It is skipped unless run with `--dart-define=CAPTURE_SHOTS=true --update-goldens`.
 
 ## Not covered by automated tests
+
+- The currency-conversion dialog, the expense dialog, the rate board entry form, the daily-balance dialog's numbers and the login page are not driven by typed UI tests yet. Their logic is covered through the services.
 
 - The legacy importer has only been run on synthetic files with the legacy schema, not on the shop's real files (see [07-legacy-migration.md](07-legacy-migration.md)).
 - Excel export output is not checked cell by cell.

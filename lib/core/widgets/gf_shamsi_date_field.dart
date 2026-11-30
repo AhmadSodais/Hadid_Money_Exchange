@@ -9,14 +9,8 @@ import '../utils/app_calendar.dart';
 import '../utils/shamsi_dates.dart';
 import 'gf_scroll_behavior.dart';
 
-/// Material-style Solar (Shamsi / Jalali) date picker dialog.
-///
-/// Mirrors Flutter's [showDatePicker] calendar UX: header, month navigation,
-/// day grid (شنبه→جمعه), year grid toggle, Cancel / OK — built from scratch
-/// for the Solar Hijri calendar with ~100 years past/future by default.
 class GfShamsiDatePicker {
   GfShamsiDatePicker._();
-
   static Future<DateTime?> show(
     BuildContext context, {
     DateTime? initial,

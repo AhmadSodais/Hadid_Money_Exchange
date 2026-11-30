@@ -5,6 +5,7 @@ import '../snackbar/snackbar_model.dart';
 import '../snackbar/snackbar_viewmodel.dart';
 import '../theme/app_colors.dart';
 import '../theme/app_typography.dart';
+import '../utils/provider_masking.dart';
 import 'gf_card.dart';
 import 'toast_message_localizer.dart';
 
@@ -47,10 +48,10 @@ class GfToast {
       GfToastType.action => SnackbarType.action,
     };
 
-    final localizedMessage = ToastMessageLocalizer.resolve(message);
+    final localizedMessage = hideProviderName(ToastMessageLocalizer.resolve(message));
     final localizedTitle = title == null || title.trim().isEmpty
         ? null
-        : ToastMessageLocalizer.resolve(title);
+        : hideProviderName(ToastMessageLocalizer.resolve(title));
     final hasTitle = localizedTitle != null && localizedTitle.trim().isNotEmpty;
     final hasMessage = localizedMessage.trim().isNotEmpty;
     return vm.show(

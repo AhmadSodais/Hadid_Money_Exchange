@@ -15,6 +15,7 @@ import 'schema_v8.dart';
 import 'schema_v9.dart';
 import 'schema_v10.dart';
 import 'schema_v11.dart';
+import 'schema_v12.dart';
 
 /// A versioned schema migration applied inside a single transaction.
 final class SchemaMigration {
@@ -78,6 +79,11 @@ abstract final class ExchangeDatabase {
     }),
     SchemaMigration(11, 'user_permissions', (txn, seed) async {
       for (final sql in schemaV11) {
+        await txn.execute(sql);
+      }
+    }),
+    SchemaMigration(12, 'count_difference_acknowledgement', (txn, seed) async {
+      for (final sql in schemaV12) {
         await txn.execute(sql);
       }
     }),

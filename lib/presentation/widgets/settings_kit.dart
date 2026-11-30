@@ -132,18 +132,10 @@ class SettingsSectionCard extends StatelessWidget {
           child,
           if (actions != null && actions!.isNotEmpty) ...[
             SizedBox(height: padding * 0.7),
-            Row(
-              children: [
-                const Spacer(),
-                Flexible(
-                  child: Wrap(
-                    spacing: 10,
-                    runSpacing: 8,
-                    alignment: WrapAlignment.end,
-                    children: actions!,
-                  ),
-                ),
-              ],
+            // Always on the physical left edge of the card.
+            Align(
+              alignment: Alignment.centerLeft,
+              child: Wrap(spacing: 10, runSpacing: 8, children: actions!),
             ),
           ],
           if (footer != null) ...[SizedBox(height: padding * 0.7), footer!],
@@ -175,7 +167,11 @@ class SettingsFormRow extends StatelessWidget {
         if (constraints.maxWidth < breakpoint) {
           return Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [left, SizedBox(height: gap), right],
+            children: [
+              left,
+              SizedBox(height: gap),
+              right,
+            ],
           );
         }
         return Row(
@@ -192,7 +188,11 @@ class SettingsFormRow extends StatelessWidget {
 }
 
 class SettingsTransferGroup extends StatelessWidget {
-  const SettingsTransferGroup({super.key, required this.title, required this.children});
+  const SettingsTransferGroup({
+    super.key,
+    required this.title,
+    required this.children,
+  });
 
   final String title;
   final List<Widget> children;
@@ -215,7 +215,7 @@ class SettingsTransferAction extends StatelessWidget {
     super.key,
     required this.icon,
     required this.title,
-    required this.hint,
+    this.hint,
     required this.buttonLabel,
     required this.onPressed,
     this.danger = false,
@@ -224,7 +224,7 @@ class SettingsTransferAction extends StatelessWidget {
 
   final IconData icon;
   final String title;
-  final String hint;
+  final String? hint;
   final String buttonLabel;
   final VoidCallback? onPressed;
   final bool danger;
@@ -244,24 +244,47 @@ class SettingsTransferAction extends StatelessWidget {
         children: [
           Row(
             children: [
-              Icon(icon, size: 18, color: danger ? AppColors.error : AppColors.primary),
+              Icon(
+                icon,
+                size: 18,
+                color: danger ? AppColors.error : AppColors.primary,
+              ),
               const SizedBox(width: 8),
               Expanded(
                 child: Text(
                   title,
-                  style: AppTypography.bodyMedium.copyWith(fontWeight: FontWeight.w600),
+                  style: AppTypography.bodyMedium.copyWith(
+                    fontWeight: FontWeight.w600,
+                  ),
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                 ),
               ),
             ],
           ),
-          const SizedBox(height: 6),
-          Text(hint, style: AppTypography.caption, maxLines: 2, overflow: TextOverflow.ellipsis),
+          if (hint != null) ...[
+            const SizedBox(height: 6),
+            Text(
+              hint!,
+              style: AppTypography.caption,
+              maxLines: 2,
+              overflow: TextOverflow.ellipsis,
+            ),
+          ],
           const SizedBox(height: 12),
           danger
-              ? GfDangerButton(label: buttonLabel, onPressed: onPressed, expanded: true, isLoading: busy)
-              : GfSecondaryButton(label: buttonLabel, onPressed: onPressed, expanded: true, isLoading: busy),
+              ? GfDangerButton(
+                  label: buttonLabel,
+                  onPressed: onPressed,
+                  expanded: true,
+                  isLoading: busy,
+                )
+              : GfSecondaryButton(
+                  label: buttonLabel,
+                  onPressed: onPressed,
+                  expanded: true,
+                  isLoading: busy,
+                ),
         ],
       ),
     );
@@ -297,9 +320,23 @@ class SettingsStatusLine extends StatelessWidget {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Text(label, style: AppTypography.caption.copyWith(color: AppColors.textSecondary)),
-              Text(value, style: AppTypography.bodyMedium, maxLines: 2, overflow: TextOverflow.ellipsis),
-              if (hint != null) Text(hint!, style: AppTypography.caption.copyWith(color: color)),
+              Text(
+                label,
+                style: AppTypography.caption.copyWith(
+                  color: AppColors.textSecondary,
+                ),
+              ),
+              Text(
+                value,
+                style: AppTypography.bodyMedium,
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
+              ),
+              if (hint != null)
+                Text(
+                  hint!,
+                  style: AppTypography.caption.copyWith(color: color),
+                ),
             ],
           ),
         ),
@@ -320,7 +357,11 @@ class SettingsFooterNote extends StatelessWidget {
     return Row(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        Icon(Icons.info_outline, size: 16, color: warning ? AppColors.warning : AppColors.info),
+        Icon(
+          Icons.info_outline,
+          size: 16,
+          color: warning ? AppColors.warning : AppColors.info,
+        ),
         const SizedBox(width: 8),
         Expanded(child: Text(text, style: AppTypography.caption)),
       ],
@@ -365,7 +406,12 @@ class SettingsNav<T> extends StatelessWidget {
         children: [
           Padding(
             padding: const EdgeInsets.fromLTRB(18, 18, 18, 10),
-            child: Text(title, style: AppTypography.sectionTitle, maxLines: 1, overflow: TextOverflow.ellipsis),
+            child: Text(
+              title,
+              style: AppTypography.sectionTitle,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+            ),
           ),
           Expanded(
             child: GfNoScrollbarGutter(
@@ -377,7 +423,11 @@ class SettingsNav<T> extends StatelessWidget {
                       icon: item.icon,
                       label: item.label,
                       selected: selected == item.section,
-                      dimmed: query.isNotEmpty && !item.label.toLowerCase().contains(query.toLowerCase()),
+                      dimmed:
+                          query.isNotEmpty &&
+                          !item.label.toLowerCase().contains(
+                            query.toLowerCase(),
+                          ),
                       onTap: () => onSelected(item.section),
                     ),
                 ],
@@ -423,14 +473,24 @@ class SettingsNavTile extends StatelessWidget {
               padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 11),
               child: Row(
                 children: [
-                  Icon(icon, size: 18, color: selected ? AppColors.primary : AppColors.textSecondary),
+                  Icon(
+                    icon,
+                    size: 18,
+                    color: selected
+                        ? AppColors.primary
+                        : AppColors.textSecondary,
+                  ),
                   const SizedBox(width: 10),
                   Expanded(
                     child: Text(
                       label,
                       style: AppTypography.bodyMedium.copyWith(
-                        color: selected ? AppColors.primary : AppColors.textPrimary,
-                        fontWeight: selected ? FontWeight.w600 : FontWeight.w500,
+                        color: selected
+                            ? AppColors.primary
+                            : AppColors.textPrimary,
+                        fontWeight: selected
+                            ? FontWeight.w600
+                            : FontWeight.w500,
                       ),
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
@@ -460,10 +520,22 @@ class SettingsThemeOptionTile extends StatelessWidget {
   final VoidCallback onSelected;
 
   (String, String, IconData) get _info => switch (variant) {
-        AppThemeVariant.light => ('حالت روشن', 'ظاهر روشن و پرکنتراست برای محیط‌های پرنور.', Icons.light_mode_outlined),
-        AppThemeVariant.dark => ('حالت تاریک', 'رنگ‌های تیره برای کار طولانی و کاهش خستگی چشم.', Icons.dark_mode_outlined),
-        AppThemeVariant.hadid => ('حالت تاریک حدید', 'پوسته تاریک با رنگ‌های برند حدید.', Icons.nights_stay_outlined),
-      };
+    AppThemeVariant.light => (
+      'حالت روشن',
+      'ظاهر روشن و پرکنتراست برای محیط‌های پرنور.',
+      Icons.light_mode_outlined,
+    ),
+    AppThemeVariant.dark => (
+      'حالت تاریک',
+      'رنگ‌های تیره برای کار طولانی و کاهش خستگی چشم.',
+      Icons.dark_mode_outlined,
+    ),
+    AppThemeVariant.hadid => (
+      'حالت تاریک حدید',
+      'پوسته تاریک با رنگ‌های برند حدید.',
+      Icons.nights_stay_outlined,
+    ),
+  };
 
   void _select(BuildContext context) {
     if (selected) return;
@@ -502,13 +574,19 @@ class SettingsThemeOptionTile extends StatelessWidget {
               const SizedBox(height: 12),
               Row(
                 children: [
-                  Icon(icon, size: 18, color: selected ? AppColors.primary : AppColors.textMuted),
+                  Icon(
+                    icon,
+                    size: 18,
+                    color: selected ? AppColors.primary : AppColors.textMuted,
+                  ),
                   const SizedBox(width: 8),
                   Expanded(
                     child: Text(
                       label,
                       style: AppTypography.bodySemiBold.copyWith(
-                        color: selected ? AppColors.primary : AppColors.textPrimary,
+                        color: selected
+                            ? AppColors.primary
+                            : AppColors.textPrimary,
                       ),
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
@@ -516,8 +594,14 @@ class SettingsThemeOptionTile extends StatelessWidget {
                   ),
                   if (selected)
                     Container(
-                      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
-                      decoration: BoxDecoration(color: AppColors.primary, borderRadius: AppRadius.pill),
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 8,
+                        vertical: 2,
+                      ),
+                      decoration: BoxDecoration(
+                        color: AppColors.primary,
+                        borderRadius: AppRadius.pill,
+                      ),
                       child: Text(
                         'فعال',
                         style: AppTypography.caption.copyWith(
@@ -529,7 +613,12 @@ class SettingsThemeOptionTile extends StatelessWidget {
                 ],
               ),
               const SizedBox(height: 4),
-              Text(hint, style: AppTypography.caption.copyWith(color: AppColors.textSecondary)),
+              Text(
+                hint,
+                style: AppTypography.caption.copyWith(
+                  color: AppColors.textSecondary,
+                ),
+              ),
             ],
           ),
         ),
@@ -556,33 +645,41 @@ class _ThemePreview extends StatelessWidget {
     final text = light ? AppColors.lightTextMuted : d.textMuted;
     final hadid = variant == AppThemeVariant.hadid;
 
-    Widget bar(double widthFactor, Color color, {double height = 5}) => FractionallySizedBox(
+    Widget bar(double widthFactor, Color color, {double height = 5}) =>
+        FractionallySizedBox(
           alignment: AlignmentDirectional.centerStart,
           widthFactor: widthFactor,
           child: Container(
             height: height,
-            decoration: BoxDecoration(color: color, borderRadius: AppRadius.pill),
+            decoration: BoxDecoration(
+              color: color,
+              borderRadius: AppRadius.pill,
+            ),
           ),
         );
 
     Widget miniCard({required bool accent}) => Expanded(
-          child: Container(
-            padding: const EdgeInsets.all(6),
-            decoration: BoxDecoration(
-              color: card,
-              borderRadius: BorderRadius.circular(5),
-              border: Border.all(color: border),
+      child: Container(
+        padding: const EdgeInsets.all(6),
+        decoration: BoxDecoration(
+          color: card,
+          borderRadius: BorderRadius.circular(5),
+          border: Border.all(color: border),
+        ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+          children: [
+            bar(0.55, text.withValues(alpha: 0.6), height: 4),
+            bar(
+              accent ? 0.8 : 0.4,
+              accent ? primary : text.withValues(alpha: 0.35),
+              height: 6,
             ),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              mainAxisAlignment: MainAxisAlignment.spaceBetween,
-              children: [
-                bar(0.55, text.withValues(alpha: 0.6), height: 4),
-                bar(accent ? 0.8 : 0.4, accent ? primary : text.withValues(alpha: 0.35), height: 6),
-              ],
-            ),
-          ),
-        );
+          ],
+        ),
+      ),
+    );
 
     return AspectRatio(
       aspectRatio: 16 / 9,
@@ -615,14 +712,22 @@ class _ThemePreview extends StatelessWidget {
                     decoration: BoxDecoration(
                       color: hadid ? null : primary,
                       gradient: hadid
-                          ? const LinearGradient(colors: [Color(0xFF8EF0C4), Color(0xFF27D3DD)])
+                          ? const LinearGradient(
+                              colors: [Color(0xFF8EF0C4), Color(0xFF27D3DD)],
+                            )
                           : null,
                       borderRadius: BorderRadius.circular(5),
                     ),
                   ),
                   const SizedBox(height: 8),
                   for (var i = 0; i < 3; i++) ...[
-                    bar(1, i == 0 ? primary.withValues(alpha: 0.6) : text.withValues(alpha: 0.35), height: 4),
+                    bar(
+                      1,
+                      i == 0
+                          ? primary.withValues(alpha: 0.6)
+                          : text.withValues(alpha: 0.35),
+                      height: 4,
+                    ),
                     const SizedBox(height: 5),
                   ],
                 ],

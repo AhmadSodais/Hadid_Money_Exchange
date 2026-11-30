@@ -89,12 +89,44 @@ class GfDialogShell extends StatelessWidget {
     onCancel();
   }
 
-  void _onEnter() {
-    // Allow newline in multi-line fields; otherwise Enter = Save.
-    if (gfFocusInMultilineTextInput()) return;
-    if (primaryLabel != null && primaryLabel!.trim().isNotEmpty) {
-      _save();
+  /// Enter = Save, except where Enter already means something else: a new
+  /// line in a multi-line field, or pressing the focused button / toggle /
+  /// dropdown itself. Saving runs the dialog's own validation.
+  KeyEventResult _onKey(FocusNode node, KeyEvent event) {
+    if (event is! KeyDownEvent) return KeyEventResult.ignored;
+    final key = event.logicalKey;
+    if (key != LogicalKeyboardKey.enter && key != LogicalKeyboardKey.numpadEnter) {
+      return KeyEventResult.ignored;
     }
+    if (primaryLabel == null || primaryLabel!.trim().isEmpty) {
+      return KeyEventResult.ignored;
+    }
+    if (gfFocusInMultilineTextInput() || _focusOnActivatable()) {
+      return KeyEventResult.ignored;
+    }
+    _save();
+    return KeyEventResult.handled;
+  }
+
+  static bool _focusOnActivatable() {
+    final ctx = FocusManager.instance.primaryFocus?.context;
+    if (ctx == null) return false;
+    if (ctx.widget is EditableText) return false;
+    var activatable = false;
+    var inField = false;
+    ctx.visitAncestorElements((e) {
+      final w = e.widget;
+      if (w is EditableText) {
+        inField = true;
+        return false;
+      }
+      if (w is InkResponse || w is ButtonStyleButton || w is Dialog) {
+        activatable = w is! Dialog;
+        return false;
+      }
+      return true;
+    });
+    return activatable && !inField;
   }
 
   @override
@@ -131,11 +163,10 @@ class GfDialogShell extends StatelessWidget {
             autofocus: true,
             onCancel: _cancel,
             onSave: showPrimary ? _save : null,
-            child: CallbackShortcuts(
-              bindings: {
-                const SingleActivator(LogicalKeyboardKey.enter): _onEnter,
-                const SingleActivator(LogicalKeyboardKey.numpadEnter): _onEnter,
-              },
+            child: Focus(
+              canRequestFocus: false,
+              skipTraversal: true,
+              onKeyEvent: _onKey,
               child: FocusTraversalGroup(
                 child: ConstrainedBox(
                   constraints: BoxConstraints(

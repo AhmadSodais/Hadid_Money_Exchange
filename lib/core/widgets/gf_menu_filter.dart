@@ -31,6 +31,7 @@ class GfMenuFilter<T> extends StatefulWidget {
     this.icon = Icons.filter_alt_outlined,
     this.width = 200,
     this.panelWidth = 300,
+    this.panelMaxHeight = 320,
   });
 
   final T value;
@@ -40,6 +41,9 @@ class GfMenuFilter<T> extends StatefulWidget {
   final double width;
   final double panelWidth;
 
+  /// Longer option lists scroll inside the panel past this height.
+  final double panelMaxHeight;
+
   @override
   State<GfMenuFilter<T>> createState() => _GfMenuFilterState<T>();
 }
@@ -47,6 +51,28 @@ class GfMenuFilter<T> extends StatefulWidget {
 class _GfMenuFilterState<T> extends State<GfMenuFilter<T>> {
   final OverlayPortalController _portal = OverlayPortalController();
   final LayerLink _link = LayerLink();
+
+  final ScrollController _scroll = ScrollController();
+
+  @override
+  void dispose() {
+    _scroll.dispose();
+    super.dispose();
+  }
+
+  /// Room left below the trigger, so a long list scrolls instead of
+  /// running off the screen.
+  double _maxPanelHeight(BuildContext overlayContext) {
+    final screen = MediaQuery.sizeOf(overlayContext).height;
+    final box = context.findRenderObject();
+    var top = 0.0;
+    if (box is RenderBox && box.hasSize) {
+      top = box.localToGlobal(Offset(0, box.size.height)).dy;
+    }
+    final room = screen - top - 6 - 12;
+    if (room < 160) return 160;
+    return room < widget.panelMaxHeight ? room : widget.panelMaxHeight;
+  }
 
   void _toggle() {
     if (_portal.isShowing) {
@@ -103,20 +129,28 @@ class _GfMenuFilterState<T> extends State<GfMenuFilter<T>> {
                       border: Border.all(color: AppColors.border),
                       boxShadow: AppShadows.card,
                     ),
-                    child: Column(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        const SizedBox(height: 6),
-                        for (final o in widget.options)
-                          GfFilterMenuItem(
-                            icon: o.icon,
-                            title: o.label,
-                            subtitle: o.subtitle,
-                            selected: o.value == widget.value,
-                            onTap: () => _select(o.value),
-                          ),
-                        const SizedBox(height: 6),
-                      ],
+                    constraints: BoxConstraints(maxHeight: _maxPanelHeight(overlayContext)),
+                    child: Scrollbar(
+                      controller: _scroll,
+                      thumbVisibility: true,
+                      child: SingleChildScrollView(
+                        controller: _scroll,
+                        child: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            const SizedBox(height: 6),
+                            for (final o in widget.options)
+                              GfFilterMenuItem(
+                                icon: o.icon,
+                                title: o.label,
+                                subtitle: o.subtitle,
+                                selected: o.value == widget.value,
+                                onTap: () => _select(o.value),
+                              ),
+                            const SizedBox(height: 6),
+                          ],
+                        ),
+                      ),
                     ),
                   ),
                 ),

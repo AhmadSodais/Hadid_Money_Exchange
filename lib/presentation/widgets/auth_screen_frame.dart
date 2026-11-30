@@ -12,10 +12,16 @@ import '../../core/theme/app_typography.dart';
 ///
 /// Each of [cardChildren] fades in one after another below the emblem.
 class AuthScreenFrame extends StatefulWidget {
-  const AuthScreenFrame({super.key, required this.emblemIcon, required this.cardChildren});
+  const AuthScreenFrame({
+    super.key,
+    required this.emblemIcon,
+    required this.cardChildren,
+    this.showBranding = true,
+  });
 
   final IconData emblemIcon;
   final List<Widget> cardChildren;
+  final bool showBranding;
 
   @override
   State<AuthScreenFrame> createState() => _AuthScreenFrameState();
@@ -76,8 +82,10 @@ class _AuthScreenFrameState extends State<AuthScreenFrame> with TickerProviderSt
                   child: Column(
                     mainAxisSize: MainAxisSize.min,
                     children: [
-                      _stagger(0, const _Brand()),
-                      const SizedBox(height: 22),
+                      if (widget.showBranding) ...[
+                        _stagger(0, const _Brand()),
+                        const SizedBox(height: 22),
+                      ],
                       _GlassCard(
                         child: Column(
                           mainAxisSize: MainAxisSize.min,
@@ -89,17 +97,19 @@ class _AuthScreenFrameState extends State<AuthScreenFrame> with TickerProviderSt
                           ],
                         ),
                       ),
-                      const SizedBox(height: 20),
-                      _stagger(
-                        children.length + 2,
-                        Text(
-                          AppConstants.appNameLatin,
-                          style: AppTypography.caption.copyWith(
-                            color: AppColors.textMuted.withValues(alpha: 0.7),
-                            letterSpacing: 1.6,
+                      if (widget.showBranding) ...[
+                        const SizedBox(height: 20),
+                        _stagger(
+                          children.length + 2,
+                          Text(
+                            AppConstants.appNameLatin,
+                            style: AppTypography.caption.copyWith(
+                              color: AppColors.textMuted.withValues(alpha: 0.7),
+                              letterSpacing: 1.6,
+                            ),
                           ),
                         ),
-                      ),
+                      ],
                     ],
                   ),
                 ),
@@ -150,10 +160,10 @@ class AuthBadge extends StatelessWidget {
 }
 
 class AuthHeadline extends StatelessWidget {
-  const AuthHeadline({super.key, required this.title, required this.message});
+  const AuthHeadline({super.key, required this.title, this.message});
 
   final String title;
-  final String message;
+  final String? message;
 
   @override
   Widget build(BuildContext context) {
@@ -167,16 +177,18 @@ class AuthHeadline extends StatelessWidget {
             color: AppColors.textPrimary,
           ),
         ),
-        const SizedBox(height: 12),
-        Text(
-          message,
-          textAlign: TextAlign.center,
-          style: AppTypography.localize(AppTypography.body, context: context).copyWith(
-            color: AppColors.textSecondary,
-            fontSize: 15,
-            height: 1.7,
+        if (message case final description?) ...[
+          const SizedBox(height: 12),
+          Text(
+            description,
+            textAlign: TextAlign.center,
+            style: AppTypography.localize(AppTypography.body, context: context).copyWith(
+              color: AppColors.textSecondary,
+              fontSize: 15,
+              height: 1.7,
+            ),
           ),
-        ),
+        ],
       ],
     );
   }

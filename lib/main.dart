@@ -10,6 +10,8 @@ import 'package:persian_datetime_picker/persian_datetime_picker.dart';
 import 'package:provider/provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'application/app_services.dart';
+import 'application/firebase_sync.dart';
+import 'core/utils/provider_masking.dart';
 import 'core/constants/app_constants.dart';
 import 'core/routing/app_router.dart';
 import 'core/security/authorized_login.dart';
@@ -76,6 +78,9 @@ void _scheduleAutoExcelExport(AppServices services) {
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
+  // Logs and error dumps never carry the cloud provider's name or addresses.
+  debugPrint = (String? message, {int? wrapWidth}) =>
+      debugPrintThrottled(message == null ? null : hideProviderName(message), wrapWidth: wrapWidth);
   _installWindowsKeyboardGuards();
   ShamsiDates.bindPicker(GfShamsiDatePicker.show);
   EasyLocalization.logger.enableBuildModes = const [];
@@ -86,6 +91,7 @@ Future<void> main() async {
   AppServices? services;
   String? startupError;
   String? startupWarning;
+  int? restoreUserId;
   try {
     final support = await getApplicationSupportDirectory();
     final opened = await AppServices.open(
@@ -103,9 +109,9 @@ Future<void> main() async {
       username: AuthorizedLogin.ownerUsername,
       password: AuthorizedLogin.ownerPassword,
     );
-    // Every launch asks for a username and password; logins are no longer
-    // remembered between launches.
-    await prefs.remove(AppConstants.prefSignedInUserId);
+    // The signed-in user stays signed in across launches until they sign out
+    // or switch user (see _AppRootState._signOut).
+    restoreUserId = prefs.getInt(AppConstants.prefSignedInUserId);
     _scheduleAutoExcelExport(opened);
     services = opened;
   } catch (e, st) {
@@ -125,6 +131,8 @@ Future<void> main() async {
           ChangeNotifierProvider(create: (_) => DeviceAuthorizationProvider(), lazy: false),
           ChangeNotifierProvider(create: (_) => AppSettingsProvider(prefs)),
           ChangeNotifierProvider(create: (_) => AppLockProvider(prefs)),
+          if (services != null)
+            ChangeNotifierProvider(create: (_) => FirebaseSync(services!, prefs), lazy: false),
           ChangeNotifierProvider(
             create: (_) {
               final vm = SnackbarViewModel();
@@ -135,6 +143,8 @@ Future<void> main() async {
         ],
         child: _AppRoot(
           services: services,
+          prefs: prefs,
+          restoreUserId: restoreUserId,
           startupError: startupError,
           startupWarning: startupWarning,
         ),
@@ -143,17 +153,22 @@ Future<void> main() async {
   );
 }
 
-/// Shows the login page at every launch and after signing out, then the app
-/// as the user who signed in.
+/// Shows the login page when nobody is signed in. The signed-in user is kept
+/// across launches (restored at startup) until they sign out or switch user.
 class _AppRoot extends StatefulWidget {
   const _AppRoot({
     required this.services,
+    required this.prefs,
+    this.restoreUserId,
     this.startupError,
     this.startupWarning,
   });
 
   /// Null when the database could not be opened; only the error screen is shown.
   final AppServices? services;
+  final SharedPreferences prefs;
+  /// User id saved by the last sign-in that has not been signed out yet.
+  final int? restoreUserId;
   final String? startupError;
   final String? startupWarning;
 
@@ -166,16 +181,51 @@ class _AppRootState extends State<_AppRoot> {
   GoRouter? _router;
   late String? _startupWarning = widget.startupWarning;
   late final SignOut _signOutAction = SignOut(_signOut);
+  late bool _restoring = widget.restoreUserId != null && widget.services != null;
+
+  @override
+  void initState() {
+    super.initState();
+    final userId = widget.restoreUserId;
+    if (_restoring && userId != null) {
+      unawaited(_restore(userId));
+    }
+  }
+
+  /// Reopens the saved session without the login page. If that user is no
+  /// longer active (or the record is gone), the saved id is dropped and the
+  /// login page is shown instead.
+  Future<void> _restore(int userId) async {
+    try {
+      final session = await AppSession.start(widget.services!, userId);
+      if (!mounted) {
+        session.dispose();
+        return;
+      }
+      setState(() {
+        _session = session;
+        _router = createAppRouter();
+        _restoring = false;
+      });
+    } catch (e, st) {
+      debugPrint('Session restore failed: $e\n$st');
+      await widget.prefs.remove(AppConstants.prefSignedInUserId);
+      if (!mounted) return;
+      setState(() => _restoring = false);
+    }
+  }
 
   Future<void> _signOut() async {
     final session = _session;
     final router = _router;
     if (session == null) return;
+    context.read<FirebaseSync>().continueOffline();
     try {
       await session.services.security.logout(session.actor);
     } catch (e, st) {
       debugPrint('Logout audit failed: $e\n$st');
     }
+    await widget.prefs.remove(AppConstants.prefSignedInUserId);
     if (!mounted) return;
     setState(() {
       _session = null;
@@ -195,6 +245,7 @@ class _AppRootState extends State<_AppRoot> {
       session.dispose();
       return;
     }
+    await widget.prefs.setInt(AppConstants.prefSignedInUserId, actor.userId);
     setState(() {
       _session = session;
       _router = createAppRouter();
@@ -208,15 +259,73 @@ class _AppRootState extends State<_AppRoot> {
     if (services == null) {
       return HadidExchangeApp(home: _StartupErrorScreen(error: widget.startupError ?? ''));
     }
+    if (session == null && _restoring) {
+      // Blank while the saved session is being reopened; no login flash.
+      return HadidExchangeApp(
+        home: Scaffold(backgroundColor: AppColors.background, body: const SizedBox.shrink()),
+      );
+    }
     if (session == null) {
-      return HadidExchangeApp(home: LoginPage(security: services.security, onSignedIn: _signIn));
+      return HadidExchangeApp(
+        home: LoginPage(
+          firebase: context.read<FirebaseSync>(),
+          onSignedIn: _signIn,
+        ),
+      );
     }
     return MultiProvider(
       providers: [
         ChangeNotifierProvider.value(value: session),
         Provider.value(value: _signOutAction),
       ],
-      child: HadidExchangeApp(router: _router, startupWarning: _startupWarning),
+      child: _EntranceReveal(
+        // One reveal per signed-in session, not per rebuild.
+        key: ValueKey(session),
+        enabled: !context.read<AppSettingsProvider>().reducedMotion,
+        child: HadidExchangeApp(router: _router, startupWarning: _startupWarning),
+      ),
+    );
+  }
+}
+
+/// Plays once when the main app first appears after sign-in: the whole app
+/// glides down from the top edge while fading in and settling to full size.
+class _EntranceReveal extends StatelessWidget {
+  const _EntranceReveal({super.key, required this.child, required this.enabled});
+
+  final Widget child;
+  final bool enabled;
+
+  static const _duration = Duration(milliseconds: 900);
+
+  @override
+  Widget build(BuildContext context) {
+    if (!enabled) return child;
+    return ColoredBox(
+      color: AppColors.background,
+      child: ClipRect(
+        child: TweenAnimationBuilder<double>(
+          tween: Tween(begin: 0, end: 1),
+          duration: _duration,
+          curve: Curves.easeOutCubic,
+          child: child,
+          builder: (context, t, child) {
+            // Fade finishes earlier than the motion so the glide stays visible.
+            final opacity = Curves.easeOut.transform((t * 1.6).clamp(0.0, 1.0));
+            return Opacity(
+              opacity: opacity,
+              child: FractionalTranslation(
+                translation: Offset(0, -0.12 * (1 - t)),
+                child: Transform.scale(
+                  scale: 0.97 + 0.03 * t,
+                  alignment: Alignment.topCenter,
+                  child: child,
+                ),
+              ),
+            );
+          },
+        ),
+      ),
     );
   }
 }

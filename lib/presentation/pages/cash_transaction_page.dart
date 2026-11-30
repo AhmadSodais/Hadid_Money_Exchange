@@ -4,6 +4,7 @@ import 'package:provider/provider.dart';
 import '../../application/posting_service.dart';
 import '../../application/read_models.dart';
 import '../../core/theme/app_colors.dart';
+import '../../core/theme/app_spacing.dart';
 import '../../core/theme/app_typography.dart';
 import '../../core/widgets/widgets.dart';
 import '../../domain/money/currency.dart';
@@ -229,7 +230,9 @@ class _CashTransactionPageState extends State<CashTransactionPage> with Revision
     );
   }
 
-  Widget _amountSection(SettingsMetrics m) {
+  /// [extra] is the spare page height below the form; the description field
+  /// grows into it so the card reaches the bottom of the page.
+  Widget _amountSection(SettingsMetrics m, double extra) {
     final currency = _currency;
     return WorkbenchSection(
       step: 2,
@@ -253,8 +256,10 @@ class _CashTransactionPageState extends State<CashTransactionPage> with Revision
             label: 'شرح (اختیاری)',
             controller: _description,
             onChanged: (_) => setState(() {}),
-            minLines: 2,
-            maxLines: 3,
+            minLines: 1,
+            maxLines: 2,
+            expands: extra > 0,
+            height: extra > 0 ? AppSpacing.controlHeightOf(context) + extra : null,
           ),
         ],
       ),
@@ -263,7 +268,7 @@ class _CashTransactionPageState extends State<CashTransactionPage> with Revision
 
   // --------------------------------------------------------------- summary
 
-  Widget _summary(AppSession s) {
+  Widget _summary(AppSession s, double panelHeight) {
     final currency = _currency;
     final minor = _minor;
     final customer = _customer;
@@ -271,11 +276,12 @@ class _CashTransactionPageState extends State<CashTransactionPage> with Revision
     final ready = currency != null && _drawerId != null && minor != null && customer != null;
 
     final children = <Widget>[];
+    final bottom = <Widget>[];
     final placeholder = currency == null || minor == null || customer == null;
     if (placeholder) {
       children.add(WorkbenchHint(
         icon: Icons.receipt_long_outlined,
-        text: 'مشتری، ارز و مبلغ را وارد کنید تا اثر $_title بر صندوق و حساب مشتری این‌جا نمایش داده شود.',
+        text: 'مشتری، ارز و مبلغ را وارد کنید.',
       ));
     } else {
       final cash = _cash[currency.code] ?? 0;
@@ -291,33 +297,44 @@ class _CashTransactionPageState extends State<CashTransactionPage> with Revision
       }
 
       children.addAll([
-        WorkbenchFlowLine(
-          incoming: incoming,
-          label: incoming ? 'دریافت نقد از ${customer.name}' : 'پرداخت نقد به ${customer.name}',
-          amount: MoneyFormat.withName(minor, currency),
-          hint: _description.text.trim().isEmpty ? null : _description.text.trim(),
-          amountColor: cashAfter < 0 ? AppColors.error : null,
+        WorkbenchDealCard(
+          legs: [
+            WorkbenchDealLeg(
+              incoming: incoming,
+              label: incoming ? 'دریافت' : 'پرداخت',
+              amount: MoneyFormat.withName(minor, currency),
+              tag: 'نقد',
+              note: _description.text.trim().isEmpty ? null : _description.text.trim(),
+              amountColor: cashAfter < 0 ? AppColors.error : null,
+            ),
+          ],
         ),
-        Divider(height: 1, color: AppColors.divider),
-        WorkbenchValueRow(label: 'صندوق اصلی', value: drawerName ?? '—'),
-        WorkbenchValueRow(label: 'تاریخ', value: DateFormatFa.business(_date)),
+        WorkbenchInfoTiles(
+          items: [
+            ('صندوق', drawerName ?? '—'),
+            ('تاریخ', DateFormatFa.business(_date)),
+          ],
+        ),
+        if (cashAfter < 0)
+          const InfoBanner('موجودی صندوق کافی نیست.', tone: BannerTone.error),
+      ]);
+
+      // Result of the operation, pinned above the register button.
+      bottom.addAll([
         WorkbenchBalanceChange(
+          flat: true,
           icon: Icons.point_of_sale_outlined,
-          label: 'موجودی نقد ${currency.nameFa} در صندوق اصلی مشترک',
+          label: 'موجودی صندوق (${currency.nameFa})',
           before: MoneyFormat.amount(cash, currency),
           after: MoneyFormat.amount(cashAfter, currency),
           afterColor: cashAfter < 0 ? AppColors.error : (incoming ? AppColors.success : null),
         ),
-        if (cashAfter < 0)
-          const InfoBanner(
-            'این برداشت نمی‌تواند از موجودی فعلی صندوق اصلی مشترک بیشتر باشد؛ مبلغ را تا سقف موجودی صندوق کم کنید.',
-            tone: BannerTone.error,
-          ),
         WorkbenchBalanceChange(
+          flat: true,
           icon: Icons.account_balance_wallet_outlined,
-          label: 'حساب ${customer.name} — ${currency.nameFa}',
-          before: MoneyFormat.position(position, currency),
-          after: MoneyFormat.position(positionAfter, currency),
+          label: 'حساب مشتری (${currency.nameFa})',
+          before: MoneyFormat.positionShort(position, currency),
+          after: MoneyFormat.positionShort(positionAfter, currency),
           afterColor: positionAfter < 0 ? AppColors.error : AppColors.success,
         ),
       ]);
@@ -326,31 +343,26 @@ class _CashTransactionPageState extends State<CashTransactionPage> with Revision
     return WorkbenchSummaryPanel(
       icon: incoming ? Icons.south_west_rounded : Icons.north_east_rounded,
       title: 'خلاصه $_title',
-      subtitle: incoming
-          ? 'نقد وارد صندوق و به طلب مشتری افزوده می‌شود'
-          : 'نقد از صندوق خارج و از طلب مشتری کم می‌شود',
+      subtitle: _customer?.name,
       accent: incoming ? AppColors.success : AppColors.info,
-      height: 600,
+      // Fixed size, so the panel does not change height with its content.
+      height: panelHeight,
       centerChildren: placeholder,
-      footer: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          GfPrimaryButton(
-            label: 'ثبت $_title',
-            icon: Icons.check,
-            expanded: true,
-            isLoading: _saving,
-            onPressed: _saving || !ready ? null : _submit,
-          ),
-          const SizedBox(height: 8),
-          Text(
-            'پس از ثبت، از روزنامچه قابل ویرایش یا حذف است.',
-            textAlign: TextAlign.center,
-            style: AppTypography.caption.copyWith(color: AppColors.textMuted),
-          ),
-        ],
+      // Always clickable and visible: while incomplete it is dimmed and a
+      // click explains what is missing (toast from _submit); while saving
+      // it shows the spinner.
+      footer: Opacity(
+        opacity: ready || _saving ? 1 : 0.6,
+        child: GfPrimaryButton(
+          label: 'ثبت $_title',
+          icon: Icons.check,
+          expanded: true,
+          isLoading: _saving,
+          onPressed: _saving ? null : _submit,
+        ),
       ),
       children: children,
+      bottom: bottom,
     );
   }
 
@@ -382,7 +394,6 @@ class _CashTransactionPageState extends State<CashTransactionPage> with Revision
     final s = context.watch<AppSession>();
     return PageScaffold(
       title: 'رسید و برد',
-      subtitle: 'دریافت و پرداخت نقد با مشتریان از صندوق اصلی مشترک',
       body: WorkbenchLayout(
         main: (m) => [
           WorkbenchModeSelector<_CashKind>(
@@ -407,10 +418,10 @@ class _CashTransactionPageState extends State<CashTransactionPage> with Revision
             ],
           ),
           _partySection(m, s),
-          _amountSection(m),
         ],
-        side: (m) => [
-          _summary(s),
+        last: (m, extra) => _amountSection(m, extra),
+        side: (m, h) => [
+          _summary(s, h),
           if (_last != null) _lastCard(s, m),
         ],
       ),

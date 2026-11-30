@@ -1,5 +1,7 @@
+import 'dart:convert';
 import 'dart:io';
 
+import 'package:crypto/crypto.dart' show sha256;
 import 'package:easy_localization/easy_localization.dart' hide TextDirection;
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
@@ -9,6 +11,7 @@ import 'package:provider/provider.dart';
 
 import '../../application/audit_writer.dart';
 import '../../application/catalog_service.dart';
+import '../../application/firebase_sync.dart';
 import '../../application/ledger_queries.dart';
 import '../../application/posting_service.dart';
 import '../../application/read_models.dart';
@@ -18,8 +21,10 @@ import '../../core/theme/app_colors.dart';
 import '../../core/theme/app_radius.dart';
 import '../../core/theme/app_typography.dart';
 import '../../core/utils/app_calendar.dart';
+import '../../core/utils/provider_masking.dart';
 import '../../core/widgets/widgets.dart';
 import '../../domain/money/currency.dart';
+import '../../domain/money/currency_catalog.dart';
 import '../../domain/money/decimal.dart';
 import '../../domain/security/permissions.dart';
 import '../../domain/shared/business_date.dart';
@@ -30,12 +35,15 @@ import '../providers/app_settings_provider.dart';
 import '../session/app_session.dart';
 import '../session/sign_out.dart';
 import '../widgets/app_lock_settings_card.dart';
+import '../widgets/app_motion.dart';
 import '../widgets/app_update_card.dart';
 import '../widgets/app_shell.dart';
 import '../widgets/exchange_ui.dart';
+import '../widgets/firebase_sync_card.dart';
 import '../widgets/legacy_import_card.dart';
 import '../widgets/order_detail_info_card.dart';
 import '../widgets/settings_kit.dart';
+import '../widgets/sync_center.dart';
 import '../widgets/transaction_actions.dart';
 import '../widgets/transaction_detail_dialog.dart';
 import '../widgets/user_dialogs.dart';
@@ -51,6 +59,8 @@ enum _Section {
   appLock,
   backup,
   data,
+  system,
+  syncCenter,
   legacyImport,
   audit,
   appearance,
@@ -60,7 +70,10 @@ enum _Section {
 }
 
 /// Kept in code but not offered in the settings navigation.
-const _hiddenSections = {_Section.legacyImport, _Section.audit, _Section.backup};
+const _hiddenSections = {_Section.legacyImport, _Section.audit, _Section.backup, _Section.account};
+
+/// SHA-256 of the password that opens the «سیستم» section.
+const _systemPasswordHash = '5dff5208d3135172fdbef2dd19e90fe305e736f79d047bcd012dcc1acf2724e1';
 
 Future<void> _openPath(String path) async {
   try {
@@ -80,25 +93,49 @@ class SettingsPage extends StatefulWidget {
 }
 
 class _SettingsPageState extends State<SettingsPage> {
+  /// Most-used first; «سیستم» (protected) last. Hidden sections stay at the end.
   static const _nav = <SettingsNavEntry<_Section>>[
     SettingsNavEntry(_Section.exchangeInfo, Icons.storefront_outlined, 'اطلاعات صرافی'),
-    SettingsNavEntry(_Section.openingCash, Icons.account_balance_wallet_outlined, 'سرمایه اولیه '),
     SettingsNavEntry(_Section.currencies, Icons.currency_exchange, 'ارز و صندوق'),
+    SettingsNavEntry(_Section.openingCash, Icons.account_balance_wallet_outlined, 'سرمایه اولیه'),
     SettingsNavEntry(_Section.users, Icons.admin_panel_settings_outlined, 'کاربران و نقش‌ها'),
     SettingsNavEntry(_Section.appLock, Icons.lock_outline, 'امنیت برنامه'),
-    SettingsNavEntry(_Section.backup, Icons.folder_outlined, 'پشتیبان‌گیری و بازیابی'),
-    SettingsNavEntry(_Section.data, Icons.table_view_outlined, 'مدیریت داده‌ها'),
-    SettingsNavEntry(_Section.legacyImport, Icons.move_down, 'انتقال از برنامه قبلی'),
-    SettingsNavEntry(_Section.audit, Icons.fact_check_outlined, 'سوابق ممیزی و صحت دفاتر'),
+    SettingsNavEntry(_Section.data, Icons.table_view_outlined, 'ورودی و خروجی'),
+    SettingsNavEntry(_Section.syncCenter, Icons.cloud_sync_outlined, 'مرکز همگام‌سازی'),
     SettingsNavEntry(_Section.appearance, Icons.palette_outlined, 'ظاهر'),
     SettingsNavEntry(_Section.updates, Icons.system_update_alt_outlined, 'به‌روزرسانی برنامه'),
     SettingsNavEntry(_Section.about, Icons.info_outline, 'درباره برنامه'),
-    SettingsNavEntry(_Section.account, Icons.account_circle_outlined, 'حساب کاربری'),
+    SettingsNavEntry(_Section.system, Icons.dns_outlined, 'سیستم'),
+    SettingsNavEntry(_Section.backup, Icons.folder_outlined, 'پشتیبان‌گیری و بازیابی'),
+    SettingsNavEntry(_Section.legacyImport, Icons.move_down, 'انتقال از برنامه قبلی'),
+    SettingsNavEntry(_Section.audit, Icons.fact_check_outlined, 'سوابق ممیزی و صحت دفاتر'),
   ];
 
   final _search = TextEditingController();
   _Section? _selected;
   String _query = '';
+  bool _systemUnlocked = false;
+
+  /// Leaving «سیستم» locks it again. Entering it asks for the password in a
+  /// dialog; cancelling keeps the current section.
+  Future<void> _select(_Section section) async {
+    if (section == _Section.system && !_systemUnlocked) {
+      final ok = await showDialog<bool>(
+        context: context,
+        builder: (_) => const _SystemPasswordDialog(),
+      );
+      if (ok != true || !mounted) return;
+      setState(() {
+        _systemUnlocked = true;
+        _selected = section;
+      });
+      return;
+    }
+    setState(() {
+      if (section != _Section.system) _systemUnlocked = false;
+      _selected = section;
+    });
+  }
   List<SettingsNavEntry<_Section>> _items = _nav;
 
   @override
@@ -111,6 +148,7 @@ class _SettingsPageState extends State<SettingsPage> {
         _ when _hiddenSections.contains(section) => false,
         _Section.exchangeInfo => s.can(Permissions.settingsManage),
         _Section.data => s.can(Permissions.backupCreate) || s.can(Permissions.backupRestore),
+        _Section.system || _Section.syncCenter => s.can(Permissions.settingsManage),
         _Section.openingCash => s.can(Permissions.openingBalancesPost),
         _Section.legacyImport => s.can(Permissions.openingBalancesPost) && s.can(Permissions.backupRestore),
         _Section.audit => s.can(Permissions.auditView),
@@ -126,8 +164,9 @@ class _SettingsPageState extends State<SettingsPage> {
     final current = _items.where((n) => n.section == _selected);
     if (_query.isNotEmpty && (current.isEmpty || !_matches(current.first))) {
       for (final item in _items) {
+        if (item.section == _Section.system && !_systemUnlocked) continue;
         if (_matches(item)) {
-          setState(() => _selected = item.section);
+          _select(item.section);
           break;
         }
       }
@@ -139,13 +178,25 @@ class _SettingsPageState extends State<SettingsPage> {
     final s = context.watch<AppSession>();
     _items = _nav.where((n) => _visible(s, n.section)).toList();
     final selected = _items.any((n) => n.section == _selected) ? _selected! : _items.first.section;
+    final sync = selected == _Section.syncCenter ? context.watch<FirebaseSync>() : null;
 
     return PageScaffold(
       title: 'تنظیمات',
-      subtitle: 'اطلاعات صرافی، سرمایه، ارز و صندوق، کاربران و نقش‌ها، امنیت، مدیریت داده‌ها، ظاهر برنامه و حساب کاربری',
       searchController: _search,
       searchHint: 'جستجو در تنظیمات...',
       onSearch: _onSearch,
+      actions: [
+        if (sync != null && s.can(Permissions.backupCreate))
+          GfPrimaryButton(
+            label: 'همگام‌سازی اکنون',
+            icon: Icons.cloud_upload_outlined,
+            isLoading: sync.busy,
+            onPressed: !sync.signedIn || sync.busy
+                ? null
+                : () => runAction(context, () => sync.syncNow(s.actor),
+                    success: 'همگام‌سازی انجام شد.'),
+          ),
+      ],
       body: LayoutBuilder(
         builder: (context, constraints) {
           final metrics = SettingsMetrics.of(constraints.maxWidth);
@@ -154,9 +205,19 @@ class _SettingsPageState extends State<SettingsPage> {
             items: _items,
             selected: selected,
             query: _query,
-            onSelected: (section) => setState(() => _selected = section),
+            onSelected: _select,
           );
-          final content = _SettingsContent(selected: selected, metrics: metrics);
+          final content = _SectionReveal(
+            // A new key replays the entrance on every section change.
+            key: ValueKey(selected),
+            child: selected == _Section.syncCenter
+              ? const SyncCenter()
+              : _SettingsContent(
+                  selected: selected,
+                  metrics: metrics,
+                  systemUnlocked: _systemUnlocked,
+                ),
+          );
           if (metrics.stackNav) {
             return Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -181,23 +242,97 @@ class _SettingsPageState extends State<SettingsPage> {
   }
 }
 
-class _SettingsContent extends StatelessWidget {
-  const _SettingsContent({required this.selected, required this.metrics});
+/// Entrance of a settings section, in the same spirit as the app's own
+/// entrance after sign-in: the content glides down a little while it fades in
+/// and settles to full size.
+class _SectionReveal extends StatelessWidget {
+  const _SectionReveal({super.key, required this.child});
 
-  final _Section selected;
-  final SettingsMetrics metrics;
+  final Widget child;
 
   @override
   Widget build(BuildContext context) {
+    if (AppMotion.reduced(context)) return child;
+    return TweenAnimationBuilder<double>(
+      tween: Tween(begin: 0, end: 1),
+      duration: const Duration(milliseconds: 560),
+      curve: Curves.easeOutCubic,
+      child: child,
+      builder: (context, t, child) {
+        // The fade ends before the motion so the glide stays visible.
+        final opacity = Curves.easeOut.transform((t * 1.6).clamp(0.0, 1.0));
+        return Opacity(
+          opacity: opacity,
+          child: FractionalTranslation(
+            translation: Offset(0, -0.05 * (1 - t)),
+            child: Transform.scale(
+              scale: 0.98 + 0.02 * t,
+              alignment: Alignment.topCenter,
+              child: child,
+            ),
+          ),
+        );
+      },
+    );
+  }
+}
+
+class _SettingsContent extends StatelessWidget {
+  const _SettingsContent({
+    required this.selected,
+    required this.metrics,
+    required this.systemUnlocked,
+  });
+
+  final _Section selected;
+  final SettingsMetrics metrics;
+  final bool systemUnlocked;
+  @override
+  Widget build(BuildContext context) {
     final s = context.watch<AppSession>();
+    switch (selected) {
+      case _Section.openingCash:
+        return _CapitalSection(key: ValueKey(selected), metrics: metrics);
+      case _Section.currencies:
+        return const _CurrenciesTable();
+      case _Section.system:
+        return systemUnlocked
+            ? ListView(children: [FirebaseSyncCard(metrics: metrics)])
+            : const SizedBox.shrink();
+      case _Section.data:
+        return LayoutBuilder(
+          builder: (context, constraints) {
+            final cards = <Widget>[
+              _DataTransferCard(metrics: metrics),
+              if (s.can(Permissions.settingsManage)) _AutoExcelExportCard(metrics: metrics),
+            ];
+            if (constraints.maxHeight < 700) {
+              return ListView(
+                children: [
+                  for (final c in cards) ...[c, SizedBox(height: metrics.gap)],
+                  const SizedBox(height: 360, child: _AutoExcelExportHistoryTable()),
+                ],
+              );
+            }
+            return Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                for (final c in cards) ...[c, SizedBox(height: metrics.gap)],
+                const Expanded(child: _AutoExcelExportHistoryTable()),
+              ],
+            );
+          },
+        );
+      case _Section.users:
+        return const UsersTableCard();
+      default:
+        break;
+    }
     final sections = switch (selected) {
       _Section.exchangeInfo => [_ExchangeInfoCard(metrics: metrics)],
       _Section.openingCash => [_CapitalSection(metrics: metrics)],
-      _Section.currencies => [const _CurrenciesTable(), const _DrawersTable()],
-      _Section.users => const [
-          SizedBox(height: 480, child: UsersTableCard()),
-          SizedBox(height: 460, child: RolesTableCard()),
-        ],
+      _Section.currencies => [const SizedBox(height: 520, child: _CurrenciesTable())],
+      _Section.users => const [SizedBox(height: 520, child: UsersTableCard())],
       _Section.appLock => [AppLockSettingsCard(padding: metrics.cardPadding)],
       _Section.backup => [
           _BackupCard(metrics: metrics),
@@ -210,6 +345,8 @@ class _SettingsContent extends StatelessWidget {
           if (s.can(Permissions.settingsManage)) _AutoExcelExportCard(metrics: metrics),
           const SizedBox(height: 460, child: _AutoExcelExportHistoryTable()),
         ],
+      _Section.system => const <Widget>[],
+      _Section.syncCenter => const <Widget>[],
       _Section.legacyImport => [LegacyImportCard(metrics: metrics)],
       _Section.audit => [
           _IntegrityCard(metrics: metrics),
@@ -226,6 +363,73 @@ class _SettingsContent extends StatelessWidget {
       itemCount: sections.length,
       separatorBuilder: (_, _) => SizedBox(height: metrics.gap),
       itemBuilder: (context, i) => sections[i],
+    );
+  }
+}
+
+// ----------------------------------------------------------------- system
+
+/// Password dialog in front of the «سیستم» section. Only the hash of the
+/// password lives in the app. Pops `true` when the password is right.
+class _SystemPasswordDialog extends StatefulWidget {
+  const _SystemPasswordDialog();
+
+  @override
+  State<_SystemPasswordDialog> createState() => _SystemPasswordDialogState();
+}
+
+class _SystemPasswordDialogState extends State<_SystemPasswordDialog> {
+  final _password = TextEditingController();
+  String? _error;
+
+  @override
+  void dispose() {
+    _password.dispose();
+    super.dispose();
+  }
+
+  void _submit() {
+    final raw = _password.text.trim();
+    if (raw.isEmpty) {
+      setState(() => _error = 'رمز دسترسی را وارد کنید.');
+      return;
+    }
+    final hash = sha256.convert(utf8.encode(raw)).toString();
+    if (hash == _systemPasswordHash) {
+      Navigator.of(context).pop(true);
+      return;
+    }
+    _password.clear();
+    setState(() => _error = 'رمز نادرست است.');
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return GfDialogShell(
+      icon: Icons.lock_outline,
+      iconColor: AppColors.primary,
+      title: 'سیستم',
+      cancelLabel: 'انصراف',
+      onCancel: () => Navigator.of(context).pop(false),
+      primaryLabel: 'ورود',
+      primaryIcon: Icons.lock_open_outlined,
+      onPrimary: _submit,
+      maxWidth: 400,
+      body: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          PasswordField(
+            controller: _password,
+            label: 'رمز دسترسی',
+            autofocus: true,
+          ),
+          if (_error != null) ...[
+            const SizedBox(height: 8),
+            Text(_error!, style: AppTypography.caption.copyWith(color: AppColors.error)),
+          ],
+        ],
+      ),
     );
   }
 }
@@ -312,10 +516,6 @@ class _ExchangeInfoCardState extends State<_ExchangeInfoCard> with RevisionReloa
       icon: Icons.storefront_outlined,
       title: 'اطلاعات صرافی',
       padding: m.cardPadding,
-      footer: Text(
-        'نام صرافی و نشانی در گزارش‌ها و رسیدها استفاده می‌شود. نام کاربری در منوی کناری نمایش داده می‌شود.',
-        style: AppTypography.caption.copyWith(color: AppColors.textSecondary),
-      ),
       actions: [
         GfSecondaryButton(label: 'انصراف', icon: Icons.close, onPressed: _saving ? null : reload),
         GfPrimaryButton(
@@ -412,11 +612,10 @@ class _CapitalTotal {
 
 enum _CapitalAction { details, edit, delete }
 
-/// Initial capital and later capital injections of every drawer: a form to
-/// add capital, the current capital per drawer and currency, and the list of
-/// capital documents with view, edit and delete.
+/// Capital page: current balance per currency, a single "add capital" action
+/// (the form lives in a dialog) and the list of capital documents.
 class _CapitalSection extends StatefulWidget {
-  const _CapitalSection({required this.metrics});
+  const _CapitalSection({super.key, required this.metrics});
 
   final SettingsMetrics metrics;
 
@@ -425,24 +624,10 @@ class _CapitalSection extends StatefulWidget {
 }
 
 class _CapitalSectionState extends State<_CapitalSection> with RevisionReload {
-  final _amount = TextEditingController();
-  final _description = TextEditingController();
-  int? _drawerId;
-  Currency? _currency;
-  BusinessDate _date = BusinessDate.today();
-  String _key = PostingService.newIdempotencyKey();
-  bool _saving = false;
   bool _loading = true;
 
   /// Newest first.
   List<_CapitalEntry> _entries = const [];
-
-  @override
-  void dispose() {
-    _amount.dispose();
-    _description.dispose();
-    super.dispose();
-  }
 
   @override
   Future<void> reload() async {
@@ -462,10 +647,11 @@ class _CapitalSectionState extends State<_CapitalSection> with RevisionReload {
     });
   }
 
-  Map<(int, String), _CapitalTotal> get _totals {
-    final totals = <(int, String), _CapitalTotal>{};
+  /// Capital per currency, summed over every drawer.
+  Map<String, _CapitalTotal> get _totals {
+    final totals = <String, _CapitalTotal>{};
     for (final e in _entries) {
-      final t = totals.putIfAbsent((e.drawerId, e.currency), _CapitalTotal.new);
+      final t = totals.putIfAbsent(e.currency, _CapitalTotal.new);
       if (e.initial) {
         t.initialMinor += e.amountMinor;
       } else {
@@ -474,50 +660,6 @@ class _CapitalSectionState extends State<_CapitalSection> with RevisionReload {
       }
     }
     return totals;
-  }
-
-  int? _selectedDrawer(AppSession s) => _drawerId ?? (s.activeDrawers.isEmpty ? null : s.activeDrawers.first.id);
-
-  Future<void> _post() async {
-    final s = context.read<AppSession>();
-    final drawer = _selectedDrawer(s);
-    final c = _currency;
-    if (drawer == null || c == null) {
-      GfToast.error(context, 'صندوق و ارز را انتخاب کنید.');
-      return;
-    }
-    final minor = MoneyFormat.tryParse(_amount.text, c);
-    if (minor == null || minor <= 0) {
-      GfToast.error(context, 'مبلغ معتبر نیست.');
-      return;
-    }
-    final kind = _totals.containsKey((drawer, c.code)) ? 'افزایش سرمایه' : 'سرمایه اولیه';
-    final note = _description.text.trim();
-    setState(() => _saving = true);
-    final posted = await runAction(
-      context,
-      () => s.services.posting.post(
-        OpeningCashCommand(
-          idempotencyKey: _key,
-          effectiveDate: _date,
-          drawerId: drawer,
-          currency: c.code,
-          amountMinor: minor,
-          description: note.isEmpty ? '$kind ${c.nameFa}' : note,
-        ),
-        s.actor,
-      ),
-      success: '$kind ${MoneyFormat.withName(minor, c)} ثبت شد.',
-    );
-    if (!mounted) return;
-    setState(() {
-      _saving = false;
-      if (posted != null) {
-        _key = PostingService.newIdempotencyKey();
-        _amount.clear();
-        _description.clear();
-      }
-    });
   }
 
   Future<void> _run(_CapitalAction action, PostedTransaction t) async {
@@ -536,134 +678,57 @@ class _CapitalSectionState extends State<_CapitalSection> with RevisionReload {
     final s = context.watch<AppSession>();
     final m = widget.metrics;
     final totals = _totals;
-    final drawerNames = {for (final d in s.drawers) d.id: d.nameFa};
+    final isEmpty = !_loading && _entries.isEmpty;
+    void add([Currency? currency]) => _CapitalDialog.show(context, totals: totals, currency: currency);
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        _form(s, m, totals, drawerNames),
-        SizedBox(height: m.gap),
-        _summaryTable(s, totals, drawerNames),
-        SizedBox(height: m.gap),
-        _historyTable(s),
-      ],
-    );
-  }
-
-  Widget _form(
-    AppSession s,
-    SettingsMetrics m,
-    Map<(int, String), _CapitalTotal> totals,
-    Map<int, String> drawerNames,
-  ) {
-    final drawer = _selectedDrawer(s);
-    final c = _currency;
-    final current = drawer == null || c == null ? null : totals[(drawer, c.code)];
-    final injecting = current != null;
-    return SettingsSectionCard(
-      icon: Icons.account_balance_wallet_outlined,
-      title: 'ثبت سرمایه صندوق',
-      padding: m.cardPadding,
-      footer: const SettingsFooterNote(
-        'اولین سرمایه هر ارز در هر صندوق «سرمایه اولیه» و هر مبلغ بعدی «افزایش سرمایه» است و به موجودی صندوق اضافه می‌شود. '
-        'سرمایه اولیه فقط پول خود صرافی است؛ بیلانس افتتاحیه مشتری (طلب یا بدهی) هرگز این رقم را تغییر نمی‌دهد، هرچند پول صرافی و مشتری در یک صندوق مشترک نگهداری می‌شود. '
-        'برای مشاهده، ویرایش یا حذف، از منوی ⋮ هر ردیف در «سوابق سرمایه» استفاده کنید؛ سابقه برای ممیزی حفظ می‌شود.',
-        warning: false,
-      ),
-      actions: [
-        GfPrimaryButton(
-          label: injecting ? 'افزودن سرمایه' : 'ثبت سرمایه اولیه',
-          icon: injecting ? Icons.add_card_outlined : Icons.account_balance_wallet_outlined,
-          isLoading: _saving,
-          onPressed: _saving ? null : _post,
-        ),
-      ],
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          SettingsFormRow(
-            gap: m.fieldGap,
-            left: DrawerPicker(value: drawer, onChanged: (id) => setState(() => _drawerId = id)),
-            right: CurrencyPicker(value: _currency, onChanged: (c) => setState(() => _currency = c)),
-          ),
-          SizedBox(height: m.fieldGap),
-          SettingsFormRow(
-            gap: m.fieldGap,
-            left: AmountField(controller: _amount, label: 'مبلغ ${_currency?.nameFa ?? ''}'),
-            right: BusinessDateField(value: _date, onChanged: (d) => setState(() => _date = d)),
-          ),
-          SizedBox(height: m.fieldGap),
-          GfTextField(
-            label: 'شرح (اختیاری)',
-            hint: injecting ? 'مثلاً افزایش سرمایه توسط شریک' : 'مثلاً سرمایه شروع کار صرافی',
-            prefixIcon: Icons.notes_outlined,
-            controller: _description,
-          ),
-          if (drawer != null && c != null) ...[
-            SizedBox(height: m.fieldGap),
-            InfoBanner(
-              injecting
-                  ? 'سرمایه فعلی «${drawerNames[drawer] ?? ''}» در ${c.nameFa}: '
-                      '${MoneyFormat.withName(current.totalMinor, c)} '
-                      '(سرمایه اولیه ${MoneyFormat.withName(current.initialMinor, c)}'
-                      '${current.injections > 0 ? '، ${current.injections} بار افزایش' : ''}). '
-                      'مبلغ جدید به‌عنوان افزایش سرمایه به آن اضافه می‌شود.'
-                  : 'برای «${drawerNames[drawer] ?? ''}» در ${c.nameFa} هنوز سرمایه‌ای ثبت نشده؛ '
-                      'این مبلغ به‌عنوان سرمایه اولیه ثبت می‌شود.',
-              tone: injecting ? BannerTone.success : BannerTone.info,
-            ),
+        if (isEmpty)
+          _EmptyCapital(onAdd: add)
+        else ...[
+          if (totals.isNotEmpty) ...[
+            _balances(s, totals, m.gap, add),
+            SizedBox(height: m.gap),
           ],
+          Expanded(child: _historyTable(s, add)),
         ],
-      ),
-    );
-  }
-
-  Widget _summaryTable(AppSession s, Map<(int, String), _CapitalTotal> totals, Map<int, String> drawerNames) {
-    final keys = totals.keys.toList()
-      ..sort((a, b) {
-        final byDrawer = a.$1.compareTo(b.$1);
-        if (byDrawer != 0) return byDrawer;
-        return (s.currency(a.$2)?.sortOrder ?? 99).compareTo(s.currency(b.$2)?.sortOrder ?? 99);
-      });
-    return LedgerTable(
-      shrinkWrap: true,
-      title: 'سرمایه فعلی',
-      subtitle: 'مجموع سرمایه اولیه و افزایش‌های سرمایه صندوق اصلی مشترک به تفکیک ارز.',
-      itemLabel: 'ردیف',
-      minWidth: 760,
-      showRowNumbers: false,
-      isLoading: _loading,
-      emptyText: 'هنوز سرمایه‌ای ثبت نشده است.',
-      columns: const [
-        LedgerColumn.primary('صندوق'),
-        LedgerColumn.text('ارز'),
-        LedgerColumn.amount('سرمایه اولیه'),
-        LedgerColumn.amount('افزایش سرمایه'),
-        LedgerColumn.amount('مجموع سرمایه'),
-      ],
-      rows: [
-        for (final k in keys)
-          () {
-            final t = totals[k]!;
-            final c = s.currency(k.$2);
-            return [
-              Text(drawerNames[k.$1] ?? '—', style: AppTypography.bodyMedium),
-              Text(c?.nameFa ?? k.$2, style: AppTypography.body),
-              AmountText(t.initialMinor, c),
-              AmountText(t.injectedMinor, c),
-              AmountText(t.totalMinor, c, bold: true),
-            ];
-          }(),
       ],
     );
   }
 
-  Widget _historyTable(AppSession s) {
+  Widget _balances(AppSession s, Map<String, _CapitalTotal> totals, double gap, void Function(Currency?) onAdd) {
+    final codes = totals.keys.toList()
+      ..sort((a, b) => (s.currency(a)?.sortOrder ?? 99).compareTo(s.currency(b)?.sortOrder ?? 99));
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final itemWidth = constraints.maxWidth < 260 ? constraints.maxWidth : 260.0;
+        return Wrap(
+          spacing: 12,
+          runSpacing: 12,
+          children: [
+            for (final code in codes)
+              SizedBox(
+                width: itemWidth,
+                child: _BalanceCard(
+                  code: code,
+                  currency: s.currency(code),
+                  total: totals[code]!,
+                  onAdd: s.currency(code) == null ? null : () => onAdd(s.currency(code)),
+                ),
+              ),
+          ],
+        );
+      },
+    );
+  }
+
+  Widget _historyTable(AppSession s, VoidCallback onAdd) {
     return LedgerTable(
-      shrinkWrap: true,
-      fixedRows: 10,
       title: 'سوابق سرمایه',
-      titleCount: _entries.length,
-      subtitle: 'برای جزئیات روی ردیف کلیک کنید؛ ویرایش و حذف از منوی ⋮ انتهای ردیف.',
+      stackActions: false,
+      actions: [
+        GfPrimaryButton(label: 'افزودن سرمایه', icon: Icons.add, compact: true, onPressed: onAdd),
+      ],
       itemLabel: 'سند',
       minWidth: 720,
       isLoading: _loading,
@@ -709,6 +774,283 @@ class _CapitalSectionState extends State<_CapitalSection> with RevisionReload {
   }
 }
 
+/// One currency: current capital in a compact tile.
+class _BalanceCard extends StatelessWidget {
+  const _BalanceCard({required this.code, required this.currency, required this.total, required this.onAdd});
+
+  final String code;
+  final Currency? currency;
+  final _CapitalTotal total;
+  final VoidCallback? onAdd;
+
+  @override
+  Widget build(BuildContext context) {
+    final symbol = (currency?.symbol.trim().isNotEmpty ?? false) ? currency!.symbol.trim() : code;
+    return Container(
+      padding: const EdgeInsetsDirectional.fromSTEB(14, 12, 10, 12),
+      decoration: BoxDecoration(
+        color: AppColors.card,
+        borderRadius: AppRadius.card,
+        border: Border.all(color: AppColors.border),
+      ),
+      child: Row(
+        children: [
+          Container(
+            width: 36,
+            height: 36,
+            alignment: Alignment.center,
+            decoration: BoxDecoration(color: AppColors.primarySoft, borderRadius: AppRadius.input),
+            child: Text(
+              symbol,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              textDirection: TextDirection.ltr,
+              style: AppTypography.bodySemiBold.copyWith(
+                color: AppColors.primary,
+                fontSize: symbol.length > 2 ? 11 : 16,
+              ),
+            ),
+          ),
+          const SizedBox(width: 12),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text(
+                  currency?.nameFa ?? code,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: AppTypography.caption.copyWith(color: AppColors.textSecondary),
+                ),
+                FittedBox(
+                  fit: BoxFit.scaleDown,
+                  alignment: AlignmentDirectional.centerStart,
+                  child: Text(
+                    MoneyFormat.amount(total.totalMinor, currency),
+                    textDirection: TextDirection.ltr,
+                    style: AppTypography.sectionTitle.copyWith(
+                      fontSize: 20,
+                      fontWeight: FontWeight.w700,
+                      fontFeatures: const [FontFeature.tabularFigures()],
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+          if (onAdd != null) ...[
+            const SizedBox(width: 8),
+            GfIconButton(icon: Icons.add, tooltip: 'افزودن سرمایه', size: 32, iconSize: 18, onPressed: onAdd),
+          ],
+        ],
+      ),
+    );
+  }
+}
+
+class _EmptyCapital extends StatelessWidget {
+  const _EmptyCapital({required this.onAdd});
+
+  final VoidCallback onAdd;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 48),
+      decoration: BoxDecoration(
+        color: AppColors.card,
+        borderRadius: AppRadius.card,
+        border: Border.all(color: AppColors.border),
+      ),
+      child: Column(
+        children: [
+          Container(
+            width: 64,
+            height: 64,
+            decoration: BoxDecoration(color: AppColors.primarySoft, shape: BoxShape.circle),
+            child: Icon(Icons.account_balance_wallet_outlined, size: 30, color: AppColors.primary),
+          ),
+          const SizedBox(height: 16),
+          Text('هنوز سرمایه‌ای ثبت نشده', style: AppTypography.sectionTitle),
+          const SizedBox(height: 4),
+          Text(
+            'برای شروع، سرمایه اولیه صرافی را ثبت کنید.',
+            style: AppTypography.caption.copyWith(color: AppColors.textSecondary),
+          ),
+          const SizedBox(height: 20),
+          GfPrimaryButton(label: 'ثبت سرمایه اولیه', icon: Icons.add, onPressed: onAdd),
+        ],
+      ),
+    );
+  }
+}
+
+/// Add capital: pick a currency, type the amount. The first amount of a
+/// currency is its initial capital, every later one is an increase.
+class _CapitalDialog extends StatefulWidget {
+  const _CapitalDialog({required this.totals, this.currency});
+
+  final Map<String, _CapitalTotal> totals;
+  final Currency? currency;
+
+  static Future<void> show(
+    BuildContext context, {
+    required Map<String, _CapitalTotal> totals,
+    Currency? currency,
+  }) {
+    return showDialog<void>(
+      context: context,
+      builder: (_) => ChangeNotifierProvider.value(
+        value: context.read<AppSession>(),
+        child: _CapitalDialog(totals: totals, currency: currency),
+      ),
+    );
+  }
+
+  @override
+  State<_CapitalDialog> createState() => _CapitalDialogState();
+}
+
+class _CapitalDialogState extends State<_CapitalDialog> {
+  final _amount = TextEditingController();
+  final _description = TextEditingController();
+  final String _key = PostingService.newIdempotencyKey();
+  late Currency? _currency = widget.currency ?? context.read<AppSession>().activeCurrencies.firstOrNull;
+  BusinessDate _date = BusinessDate.today();
+  bool _saving = false;
+
+  @override
+  void dispose() {
+    _amount.dispose();
+    _description.dispose();
+    super.dispose();
+  }
+
+  _CapitalTotal? get _current => _currency == null ? null : widget.totals[_currency!.code];
+
+  /// Typed amount in minor units, or null while empty / invalid.
+  int? get _typedMinor {
+    final c = _currency;
+    if (c == null) return null;
+    final minor = MoneyFormat.tryParse(_amount.text, c);
+    return minor != null && minor > 0 ? minor : null;
+  }
+
+  Future<void> _save() async {
+    final s = context.read<AppSession>();
+    final c = _currency;
+    final drawer = s.activeDrawers.firstOrNull?.id;
+    if (drawer == null || c == null) {
+      GfToast.error(context, 'ارز را انتخاب کنید.');
+      return;
+    }
+    final minor = _typedMinor;
+    if (minor == null) {
+      GfToast.error(context, 'مبلغ معتبر نیست.');
+      return;
+    }
+    final kind = _current != null ? 'افزایش سرمایه' : 'سرمایه اولیه';
+    final note = _description.text.trim();
+    setState(() => _saving = true);
+    final posted = await runAction(
+      context,
+      () => s.services.posting.post(
+        OpeningCashCommand(
+          idempotencyKey: _key,
+          effectiveDate: _date,
+          drawerId: drawer,
+          currency: c.code,
+          amountMinor: minor,
+          description: note.isEmpty ? '$kind ${c.nameFa}' : note,
+        ),
+        s.actor,
+      ),
+      success: '$kind ${MoneyFormat.withName(minor, c)} ثبت شد.',
+    );
+    if (!mounted) return;
+    setState(() => _saving = false);
+    if (posted != null) Navigator.of(context).pop();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final c = _currency;
+    final current = _current;
+    final injecting = current != null;
+    return GfDialogShell(
+      icon: injecting ? Icons.add_card_outlined : Icons.account_balance_wallet_outlined,
+      iconColor: AppColors.primary,
+      title: injecting ? 'افزودن سرمایه' : 'ثبت سرمایه اولیه',
+      cancelLabel: 'انصراف',
+      onCancel: () => Navigator.of(context).pop(),
+      primaryLabel: injecting ? 'افزودن' : 'ثبت',
+      primaryIcon: Icons.check,
+      onPrimary: _save,
+      saving: _saving,
+      maxWidth: 440,
+      body: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          CurrencyPicker(value: c, onChanged: (v) => setState(() => _currency = v)),
+          const SizedBox(height: 14),
+          AmountField(
+            controller: _amount,
+            label: 'مبلغ ${c?.nameFa ?? ''}'.trim(),
+            onChanged: (_) => setState(() {}),
+          ),
+          if (current != null) ...[
+            const SizedBox(height: 12),
+            _balanceChange(c, current),
+          ],
+          const SizedBox(height: 14),
+          BusinessDateField(value: _date, onChanged: (d) => setState(() => _date = d)),
+          const SizedBox(height: 14),
+          GfTextField(label: 'توضیح (اختیاری)', controller: _description),
+          const SizedBox(height: 4),
+        ],
+      ),
+    );
+  }
+
+  /// "Current -> after this deposit" strip, shown once the currency has capital.
+  Widget _balanceChange(Currency? c, _CapitalTotal current) {
+    final typed = _typedMinor;
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+      decoration: BoxDecoration(
+        color: AppColors.primarySoft,
+        borderRadius: AppRadius.input,
+      ),
+      child: Row(
+        children: [
+          Icon(Icons.trending_up_rounded, size: 20, color: AppColors.primary),
+          const SizedBox(width: 10),
+          Text('سرمایه', style: AppTypography.caption.copyWith(color: AppColors.textSecondary)),
+          const Spacer(),
+          Text(
+            MoneyFormat.amount(current.totalMinor, c),
+            textDirection: TextDirection.ltr,
+            style: AppTypography.bodyMedium.copyWith(color: AppColors.textSecondary),
+          ),
+          if (typed != null) ...[
+            const SizedBox(width: 8),
+            Icon(Icons.arrow_back_rounded, size: 16, color: AppColors.textMuted),
+            const SizedBox(width: 8),
+            Text(
+              MoneyFormat.amount(current.totalMinor + typed, c),
+              textDirection: TextDirection.ltr,
+              style: AppTypography.bodySemiBold.copyWith(color: AppColors.success),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+}
+
 // -------------------------------------------------------------- currencies
 
 /// Single-digit settings and a one-word badge; the default flex/status widths
@@ -725,10 +1067,8 @@ class _CurrenciesTable extends StatelessWidget {
     final canManage = s.can(Permissions.settingsManage);
     final list = s.currencies.values.toList()..sort((a, b) => a.sortOrder.compareTo(b.sortOrder));
     return LedgerTable(
-      shrinkWrap: true,
       title: 'ارزها',
-      subtitle: 'IRT = تومان ایران (۱ تومان = ۱۰ ریال) و با ریال (IRR) یکی نیست. '
-          'تعداد اعشار ارزی که در آن سند ثبت شده قابل تغییر نیست.',
+      stackActions: false,
       itemLabel: 'ارز',
       minWidth: 680,
       showRowNumbers: false,
@@ -831,14 +1171,15 @@ class _DrawersTableState extends State<_DrawersTable> with RevisionReload {
     return LedgerTable(
       shrinkWrap: true,
       title: 'صندوق اصلی مشترک',
-      subtitle: 'یک صندوق واحد برای همه وجوه: سرمایه خود صرافی و پول مشتریان در همین صندوق جمع می‌شود '
-          'و سقف هر برداشت، موجودی کل همین صندوق است. صندوق جداگانه ساخته نمی‌شود؛ '
-          'صندوق‌های قدیمی در صندوق اصلی تجمیع و غیرفعال شده‌اند و فقط برای سابقه دیده می‌شوند.',
       itemLabel: 'صندوق',
       minWidth: 680,
       showRowNumbers: false,
       emptyText: 'صندوقی تعریف نشده است.',
       actions: const [],
+      rowHeightOf: (i) {
+        final lines = (_balances[list[i].id] ?? const {}).values.where((v) => v != 0).length;
+        return lines <= 1 ? null : 16.0 + lines * 28;
+      },
       columns: [
         const LedgerColumn.code(),
         const LedgerColumn.primary('صندوق'),
@@ -852,21 +1193,38 @@ class _DrawersTableState extends State<_DrawersTable> with RevisionReload {
             final muted = d.isActive ? null : AppColors.textMuted;
             final balances = (_balances[d.id] ?? const {}).entries.where((e) => e.value != 0).toList()
               ..sort((a, b) => (s.currency(a.key)?.sortOrder ?? 99).compareTo(s.currency(b.key)?.sortOrder ?? 99));
-            final summary = balances.isEmpty
-                ? 'بدون موجودی'
-                : balances
-                    .map((e) => '${MoneyFormat.amount(e.value, s.currency(e.key))} ${s.currency(e.key)?.nameFa ?? e.key}')
-                    .join('  ·  ');
+            final lines = [
+              for (final e in balances)
+                (MoneyFormat.amount(e.value, s.currency(e.key)), s.currency(e.key)?.nameFa ?? e.key),
+            ];
             return [
               Text(d.code, style: AppTypography.caption.copyWith(color: muted), textDirection: TextDirection.ltr),
               Text(d.nameFa, style: AppTypography.bodyMedium.copyWith(color: muted)),
-              Tooltip(
-                message: summary,
-                child: Text(
-                  summary,
-                  style: AppTypography.body.copyWith(color: balances.isEmpty ? AppColors.textMuted : muted),
-                ),
-              ),
+              lines.isEmpty
+                  ? Text('بدون موجودی', style: AppTypography.body.copyWith(color: AppColors.textMuted))
+                  : Column(
+                      mainAxisSize: MainAxisSize.min,
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        for (final l in lines)
+                          Padding(
+                            padding: const EdgeInsets.symmetric(vertical: 2),
+                            child: Text.rich(
+                              TextSpan(
+                                children: [
+                                  TextSpan(text: l.$1, style: AppTypography.bodySemiBold.copyWith(color: muted)),
+                                  TextSpan(
+                                    text: '  ${l.$2}',
+                                    style: AppTypography.body.copyWith(color: muted ?? AppColors.textSecondary),
+                                  ),
+                                ],
+                              ),
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                          ),
+                      ],
+                    ),
               Align(
                 alignment: AlignmentDirectional.centerStart,
                 child: GfStatusBadge(
@@ -955,7 +1313,7 @@ class _DrawerDialogState extends State<_DrawerDialog> {
       icon: existing == null ? Icons.add_business_outlined : Icons.edit_outlined,
       iconColor: AppColors.primary,
       title: existing == null ? 'صندوق جدید' : 'ویرایش صندوق',
-      subtitle: existing == null ? 'برای صندوق جدید حساب نقد جداگانه ساخته می‌شود.' : 'کد صندوق: ${existing.code}',
+      subtitle: existing == null ? null : 'کد صندوق: ${existing.code}',
       cancelLabel: 'انصراف',
       onCancel: () => Navigator.of(context).pop(),
       primaryLabel: 'ذخیره',
@@ -968,13 +1326,6 @@ class _DrawerDialogState extends State<_DrawerDialog> {
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           GfTextField(label: 'نام صندوق', controller: _name, required: true, autofocus: true),
-          if (existing == null) ...[
-            const SizedBox(height: 14),
-            const DialogInfoBanner(
-              message: 'پس از ساخت، سرمایه اولیه هر ارز این صندوق را از بخش «سرمایه اولیه و افزایش سرمایه» ثبت کنید.',
-              tone: DialogBannerTone.info,
-            ),
-          ],
         ],
       ),
     );
@@ -1008,52 +1359,69 @@ class _CurrencyDialog extends StatefulWidget {
 }
 
 class _CurrencyDialogState extends State<_CurrencyDialog> {
-  late final _code = TextEditingController(text: widget.existing?.code);
+  /// Add mode: the currency picked from the ready-made catalog.
+  Currency? _picked;
+
+  /// Edit mode: the display name and the settings that drive calculations.
   late final _name = TextEditingController(text: widget.existing?.nameFa);
-  late final _symbol = TextEditingController(text: widget.existing?.symbol);
-  late final _precision = TextEditingController(text: '${widget.existing?.precision ?? 2}');
   late final _rateScale = TextEditingController(text: '${widget.existing?.rateScale ?? 6}');
-  late final _order = TextEditingController(text: '${widget.existing?.sortOrder ?? 10}');
   late RoundingMode _rounding = widget.existing?.rounding ?? RoundingMode.halfUp;
   late bool _active = widget.existing?.isActive ?? true;
   bool _saving = false;
 
   @override
   void dispose() {
-    for (final c in [_code, _name, _symbol, _precision, _rateScale, _order]) {
-      c.dispose();
-    }
+    _name.dispose();
+    _rateScale.dispose();
     super.dispose();
   }
 
   Future<void> _save() async {
-    int? n(TextEditingController c) => int.tryParse(Decimal.normalizeDigits(c.text.trim()));
-    final precision = n(_precision), rateScale = n(_rateScale), order = n(_order);
-    if (_name.text.trim().isEmpty ||
-        precision == null ||
-        precision < 0 ||
-        precision > 6 ||
-        rateScale == null ||
-        rateScale < 0 ||
-        rateScale > 12 ||
-        order == null) {
-      GfToast.error(context, 'نام، اعشار مبلغ (۰ تا ۶)، اعشار نرخ (۰ تا ۱۲) و ترتیب را درست وارد کنید.');
-      return;
-    }
-    final currency = Currency(
-      code: (widget.existing?.code ?? _code.text).trim().toUpperCase(),
-      nameFa: _name.text.trim(),
-      symbol: _symbol.text.trim(),
-      precision: precision,
-      rateScale: rateScale,
-      rounding: _rounding,
-      isActive: _active,
-      sortOrder: order,
-    );
-    setState(() => _saving = true);
+    final existing = widget.existing;
     final s = context.read<AppSession>();
+    final Currency currency;
+    if (existing == null) {
+      final picked = _picked;
+      if (picked == null) {
+        GfToast.error(context, 'ارز را از فهرست انتخاب کنید.');
+        return;
+      }
+      final nextOrder = s.currencies.values.fold<int>(0, (m, c) => c.sortOrder > m ? c.sortOrder : m) + 1;
+      currency = Currency(
+        code: picked.code,
+        nameFa: picked.nameFa,
+        symbol: picked.symbol,
+        precision: picked.precision,
+        rateScale: picked.rateScale,
+        rounding: picked.rounding,
+        sortOrder: nextOrder,
+      );
+    } else {
+      final name = _name.text.trim();
+      if (name.isEmpty) {
+        GfToast.error(context, 'نام ارز را وارد کنید.');
+        return;
+      }
+      final rateScale = int.tryParse(Decimal.normalizeDigits(_rateScale.text.trim()));
+      if (rateScale == null || rateScale < 0 || rateScale > 12) {
+        GfToast.error(context, 'اعشار نرخ باید عددی بین ۰ تا ۱۲ باشد.');
+        return;
+      }
+      currency = Currency(
+        code: existing.code,
+        nameFa: name,
+        symbol: existing.symbol,
+        // Amounts are stored in minor units; changing this would corrupt them.
+        precision: existing.precision,
+        rateScale: rateScale,
+        rounding: _rounding,
+        isActive: _active,
+        sortOrder: existing.sortOrder,
+      );
+    }
+    setState(() => _saving = true);
     final ok = await runAction(context, () async {
-      if (widget.existing == null) {
+      if (existing == null) {
         await s.services.catalog.addCurrency(currency, s.actor);
       } else {
         await s.services.catalog.updateCurrency(currency, s.actor);
@@ -1065,82 +1433,127 @@ class _CurrencyDialogState extends State<_CurrencyDialog> {
     if (ok == true) Navigator.of(context).pop();
   }
 
+  Widget _pill(String label, String value) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+      decoration: BoxDecoration(
+        color: AppColors.input,
+        borderRadius: AppRadius.input,
+        border: Border.all(color: AppColors.border),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Text(label, style: AppTypography.caption.copyWith(color: AppColors.textSecondary)),
+          const SizedBox(width: 8),
+          Text(value, style: AppTypography.bodySemiBold, textDirection: TextDirection.ltr),
+        ],
+      ),
+    );
+  }
+
+  Widget _addBody(AppSession s) {
+    final available = [
+      for (final c in CurrencyCatalog.all)
+        if (!s.currencies.containsKey(c.code)) c,
+    ];
+    final picked = _picked;
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        GfDropdown<Currency>(
+          label: 'ارز',
+          hint: 'یک ارز انتخاب کنید',
+          prefixIcon: Icons.currency_exchange,
+          items: available,
+          value: picked,
+          searchable: true,
+          searchHint: 'جستجوی ارز',
+          emptyMessage: 'همه ارزهای فهرست اضافه شده‌اند.',
+          labelBuilder: (c) => '${c.nameFa}  (${c.code})',
+          onChanged: (c) => setState(() => _picked = c),
+        ),
+        if (picked != null) ...[
+          const SizedBox(height: 16),
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: [
+              _pill('کد', picked.code),
+              if (picked.symbol.trim().isNotEmpty) _pill('نماد', picked.symbol),
+              _pill('اعشار مبلغ', '${picked.precision}'),
+              _pill('اعشار نرخ', '${picked.rateScale}'),
+            ],
+          ),
+        ],
+      ],
+    );
+  }
+
+  Widget _editBody(Currency c) {
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Wrap(
+          spacing: 8,
+          runSpacing: 8,
+          children: [
+            _pill('کد', c.code),
+            _pill('اعشار مبلغ', '${c.precision}'),
+          ],
+        ),
+        const SizedBox(height: 16),
+        GfTextField(
+          label: 'نام ارز',
+          controller: _name,
+          required: true,
+        ),
+        const SizedBox(height: 14),
+        GfTextField(
+          label: 'اعشار نرخ',
+          controller: _rateScale,
+          required: true,
+          autofocus: true,
+          keyboardType: TextInputType.number,
+        ),
+        const SizedBox(height: 14),
+        GfDropdown<RoundingMode>(
+          label: 'روش گرد کردن مبلغ محاسبه‌شده',
+          items: RoundingMode.values,
+          value: _rounding,
+          labelBuilder: _roundingLabel,
+          onChanged: (m) {
+            if (m != null) setState(() => _rounding = m);
+          },
+        ),
+        const SizedBox(height: 14),
+        GfToggleCard(
+          label: 'فعال',
+          value: _active,
+          onChanged: (v) => setState(() => _active = v),
+        ),
+      ],
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final existing = widget.existing;
+    final s = context.watch<AppSession>();
     return GfDialogShell(
       icon: existing == null ? Icons.add_card_outlined : Icons.edit_outlined,
       iconColor: AppColors.primary,
       title: existing == null ? 'ارز جدید' : 'ویرایش ارز',
-      subtitle: existing == null ? 'برای هر ارز حساب‌های جداگانه ساخته می‌شود.' : 'کد ارز: ${existing.code}',
       cancelLabel: 'انصراف',
       onCancel: () => Navigator.of(context).pop(),
       primaryLabel: 'ذخیره',
       primaryIcon: Icons.save_outlined,
       onPrimary: _save,
       saving: _saving,
-      maxWidth: 480,
-      body: Column(
-        mainAxisSize: MainAxisSize.min,
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          DialogResponsiveRow(
-            children: [
-              if (existing == null)
-                GfTextField(label: 'کد لاتین (مثلاً GBP)', controller: _code, required: true, autofocus: true),
-              GfTextField(label: 'نام فارسی', controller: _name, required: true, autofocus: existing != null),
-            ],
-          ),
-          const SizedBox(height: 14),
-          DialogResponsiveRow(
-            children: [
-              GfTextField(label: 'نماد', controller: _symbol),
-              GfTextField(label: 'ترتیب نمایش', controller: _order, keyboardType: TextInputType.number),
-            ],
-          ),
-          const SizedBox(height: 14),
-          DialogResponsiveRow(
-            children: [
-              GfTextField(
-                label: 'اعشار مبلغ',
-                controller: _precision,
-                required: true,
-                keyboardType: TextInputType.number,
-              ),
-              GfTextField(
-                label: 'اعشار نرخ',
-                controller: _rateScale,
-                required: true,
-                keyboardType: TextInputType.number,
-              ),
-            ],
-          ),
-          const SizedBox(height: 14),
-          GfDropdown<RoundingMode>(
-            label: 'روش گرد کردن مبلغ محاسبه‌شده',
-            items: RoundingMode.values,
-            value: _rounding,
-            labelBuilder: _roundingLabel,
-            onChanged: (m) {
-              if (m != null) setState(() => _rounding = m);
-            },
-          ),
-          if (existing != null) ...[
-            const SizedBox(height: 14),
-            GfToggleCard(
-              label: 'فعال',
-              subtitle: 'ارز غیرفعال در فرم‌های جدید نمایش داده نمی‌شود؛ سوابق آن باقی می‌ماند.',
-              value: _active,
-              onChanged: (v) => setState(() => _active = v),
-            ),
-          ],
-          const SizedBox(height: 14),
-          const DialogInfoBanner(
-            message: 'تعداد اعشار ارزی که در آن سند ثبت شده قابل تغییر نیست.',
-            tone: DialogBannerTone.warning,
-          ),
-        ],
-      ),
+      maxWidth: 440,
+      body: existing == null ? _addBody(s) : _editBody(existing),
     );
   }
 }
@@ -1716,7 +2129,6 @@ class _ChangePasswordCardState extends State<_ChangePasswordCard> {
   @override
   Widget build(BuildContext context) {
     final m = widget.metrics;
-    final actor = context.watch<AppSession>().actor;
     return SettingsSectionCard(
       icon: Icons.password_rounded,
       title: 'تغییر رمز عبور',
@@ -1730,11 +2142,6 @@ class _ChangePasswordCardState extends State<_ChangePasswordCard> {
           onPressed: _saving ? null : _save,
         ),
       ],
-      footer: SettingsFooterNote(
-        'نقش شما: ${actor.roleName.isEmpty ? '—' : actor.roleName}. '
-        'اگر رمز خود را فراموش کردید، مدیر برنامه می‌تواند از بخش «کاربران و نقش‌ها» در تنظیمات برایتان رمز جدید تعیین کند.',
-        warning: false,
-      ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
@@ -1790,11 +2197,6 @@ class _SignOutCardState extends State<_SignOutCard> {
           onPressed: _busy ? null : () => _run(SessionAction.logout),
         ),
       ],
-      footer: const SettingsFooterNote(
-        'هر دو گزینه صفحه ورود را نشان می‌دهند تا همین کاربر یا کاربر دیگری با نام کاربری و رمز خودش وارد شود. '
-        'داده‌های صرافی دست نخورده باقی می‌مانند.',
-        warning: false,
-      ),
       child: SettingsStatusLine(
         icon: Icons.account_circle_outlined,
         label: 'وارد شده با حساب',
@@ -1945,7 +2347,7 @@ class _AuditTableState extends State<_AuditTable> with RevisionReload {
         for (final e in _entries)
           [
             Text(DateFormatFa.dateTime(e.occurredAt)),
-            Text(e.action, textDirection: TextDirection.ltr),
+            Text(hideProviderName(e.action), textDirection: TextDirection.ltr),
             Text(e.actorName ?? '—'),
             Text('${e.entityType} ${e.entityId ?? ''}', textDirection: TextDirection.ltr),
             Tooltip(
@@ -1983,8 +2385,6 @@ class _AppearanceCard extends StatelessWidget {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          Text('settings.appearanceSubtitle'.tr(), style: AppTypography.subtitle),
-          SizedBox(height: metrics.fieldGap),
           LayoutBuilder(
             builder: (context, constraints) {
               final options = [
@@ -2110,9 +2510,7 @@ class _DataTransferCardState extends State<_DataTransferCard> {
     final s = context.read<AppSession>();
     final ok = await _confirmWord(
       'پاک کردن همه داده‌ها',
-      'همه مشتریان، معاملات، نرخ‌ها، بیلانس‌های روزانه و سوابق حذف می‌شوند. '
-          'اطلاعات صرافی، سیاست‌ها و تعریف ارزها باقی می‌ماند. '
-          'پیش از پاک کردن یک پشتیبان ایمنی گرفته می‌شود که از بخش پشتیبان‌گیری قابل بازیابی است.',
+      'مشتریان، معاملات، نرخ‌ها و سوابق حذف می‌شوند. تنظیمات و ارزها باقی می‌مانند.',
       'پاک کردن',
       'پاک کردن همه داده‌ها',
     );
@@ -2126,65 +2524,103 @@ class _DataTransferCardState extends State<_DataTransferCard> {
   @override
   Widget build(BuildContext context) {
     final s = context.watch<AppSession>();
-    final m = widget.metrics;
     final canRestore = s.can(Permissions.backupRestore);
-    return SettingsSectionCard(
-      icon: Icons.table_view_outlined,
-      title: 'ورودی و خروجی اکسل',
-      padding: m.cardPadding,
-      footer: const SettingsFooterNote(
-        'فایل اکسل شامل همه داده‌های برنامه است و تاریخ‌ها در آن هجری شمسی ثبت می‌شوند. '
-        'برای ورود، فقط فایلی را انتخاب کنید که از «خروجی اکسل» همین برنامه گرفته شده است.',
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          SettingsTransferGroup(
-            title: 'اکسل',
+    final tiles = <Widget>[
+      if (s.can(Permissions.backupCreate))
+        _DataActionTile(icon: Icons.file_download_outlined, label: 'خروجی اکسل', busy: _busy, onTap: _busy ? null : _export),
+      if (canRestore)
+        _DataActionTile(icon: Icons.file_upload_outlined, label: 'ورودی اکسل', danger: true, onTap: _busy ? null : _import),
+      if (canRestore)
+        _DataActionTile(
+          icon: Icons.delete_forever_outlined,
+          label: 'پاک کردن همه داده‌ها',
+          danger: true,
+          onTap: _busy ? null : _clear,
+        ),
+    ];
+    const gap = 12.0;
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        if (constraints.maxWidth < 560) {
+          return Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              DialogResponsiveRow(
-                gap: m.fieldGap,
-                breakpoint: 760,
-                children: [
-                  if (s.can(Permissions.backupCreate))
-                    SettingsTransferAction(
-                      icon: Icons.file_download_outlined,
-                      title: 'خروجی اکسل',
-                      hint: 'همه داده‌ها (مشتریان، معاملات، نرخ‌ها، بیلانس‌ها و تنظیمات) در یک فایل اکسل ذخیره می‌شود.',
-                      buttonLabel: _busy ? 'در حال انجام…' : 'خروجی اکسل',
-                      busy: _busy,
-                      onPressed: _busy ? null : _export,
-                    ),
-                  if (canRestore)
-                    SettingsTransferAction(
-                      icon: Icons.file_upload_outlined,
-                      title: 'ورودی اکسل',
-                      hint: 'داده‌های فعلی با فایل اکسل جایگزین می‌شود؛ فایل نادرست یا ناقص پذیرفته نمی‌شود.',
-                      buttonLabel: 'ورودی اکسل',
-                      danger: true,
-                      onPressed: _busy ? null : _import,
-                    ),
-                ],
-              ),
+              for (var i = 0; i < tiles.length; i++) ...[if (i > 0) const SizedBox(height: gap), tiles[i]],
             ],
-          ),
-          if (canRestore) ...[
-            SizedBox(height: m.gap),
-            SettingsTransferGroup(
-              title: 'پاک کردن داده‌ها',
+          );
+        }
+        return Row(
+          children: [
+            for (var i = 0; i < tiles.length; i++) ...[if (i > 0) const SizedBox(width: gap), Expanded(child: tiles[i])],
+          ],
+        );
+      },
+    );
+  }
+}
+
+/// One-tap data action: icon, label, nothing else.
+class _DataActionTile extends StatelessWidget {
+  const _DataActionTile({
+    required this.icon,
+    required this.label,
+    required this.onTap,
+    this.danger = false,
+    this.busy = false,
+  });
+
+  final IconData icon;
+  final String label;
+  final VoidCallback? onTap;
+  final bool danger;
+  final bool busy;
+
+  @override
+  Widget build(BuildContext context) {
+    final color = danger ? AppColors.error : AppColors.primary;
+    return Opacity(
+      opacity: onTap == null && !busy ? 0.55 : 1,
+      child: Material(
+        color: AppColors.card,
+        borderRadius: AppRadius.card,
+        child: InkWell(
+          onTap: onTap,
+          borderRadius: AppRadius.card,
+          hoverColor: color.withValues(alpha: 0.06),
+          child: Container(
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 18),
+            decoration: BoxDecoration(
+              borderRadius: AppRadius.card,
+              border: Border.all(color: danger ? AppColors.dangerZoneBorder : AppColors.border),
+            ),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
               children: [
-                SettingsTransferAction(
-                  icon: Icons.delete_forever_outlined,
-                  title: 'پاک کردن همه داده‌ها',
-                  hint: 'برنامه به حالت شروع برمی‌گردد؛ اطلاعات صرافی و ارزها باقی می‌ماند و پشتیبان ایمنی گرفته می‌شود.',
-                  buttonLabel: 'پاک کردن همه داده‌ها',
-                  danger: true,
-                  onPressed: _busy ? null : _clear,
+                Container(
+                  width: 48,
+                  height: 48,
+                  decoration: BoxDecoration(
+                    color: color.withValues(alpha: 0.14),
+                    shape: BoxShape.circle,
+                  ),
+                  child: busy
+                      ? Padding(
+                          padding: const EdgeInsets.all(13),
+                          child: CircularProgressIndicator(strokeWidth: 2.5, color: color),
+                        )
+                      : Icon(icon, size: 24, color: color),
+                ),
+                const SizedBox(height: 10),
+                Text(
+                  label,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: AppTypography.bodySemiBold.copyWith(color: danger ? AppColors.error : null),
                 ),
               ],
             ),
-          ],
-        ],
+          ),
+        ),
       ),
     );
   }
@@ -2280,89 +2716,174 @@ class _AutoExcelExportCardState extends State<_AutoExcelExportCard> with Revisio
     final s = context.watch<AppSession>();
     final m = widget.metrics;
     final folder = _effectiveFolder;
-    return SettingsSectionCard(
-      icon: Icons.schedule_outlined,
-      title: 'خروجی خودکار اکسل',
-      padding: m.cardPadding,
-      footer: const SettingsFooterNote(
-        'هنگام باز بودن برنامه، هر ۱۵ دقیقه بررسی می‌شود و در صورت رسیدن زمان، یک فایل اکسل کامل در پوشه انتخاب‌شده ذخیره می‌شود. '
-        'فقط فایل‌هایی که خود برنامه ساخته است با رسیدن به حد نگهداری حذف می‌شوند.',
-        warning: false,
+    return Container(
+      width: double.infinity,
+      padding: EdgeInsets.all(m.cardPadding),
+      decoration: BoxDecoration(
+        color: AppColors.card,
+        borderRadius: AppRadius.card,
+        border: Border.all(color: AppColors.border),
       ),
-      actions: [
-        GfSecondaryButton(label: 'انصراف', icon: Icons.close, onPressed: _saving ? null : reload),
-        if (s.can(Permissions.backupCreate))
-          GfSecondaryButton(
-            label: 'اجرای خروجی اکنون',
-            icon: Icons.play_arrow_outlined,
-            isLoading: _running,
-            onPressed: _running ? null : _runNow,
-          ),
-        GfPrimaryButton(
-          label: 'ذخیره تغییرات',
-          icon: Icons.save_outlined,
-          isLoading: _saving,
-          onPressed: _saving ? null : _save,
-        ),
-      ],
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          GfToggleCard(
-            label: 'خروجی خودکار اکسل',
-            subtitle: 'همه داده‌ها در فاصله تعیین‌شده به‌صورت خودکار در یک فایل اکسل ذخیره می‌شود.',
-            value: _enabled,
-            onChanged: (v) => setState(() => _enabled = v),
-          ),
-          SizedBox(height: m.fieldGap),
-          SettingsFormRow(
-            gap: m.fieldGap,
-            left: GfTextField(
-              label: 'هر چند ساعت',
-              prefixIcon: Icons.timer_outlined,
-              controller: _interval,
-              keyboardType: TextInputType.number,
-            ),
-            right: GfTextField(
-              label: 'تعداد فایل‌های نگهداری',
-              prefixIcon: Icons.layers_outlined,
-              controller: _retention,
-              keyboardType: TextInputType.number,
-            ),
-          ),
-          SizedBox(height: m.fieldGap),
-          Text('پوشه ذخیره فایل‌ها', style: AppTypography.label),
-          const SizedBox(height: 6),
           Row(
             children: [
+              Container(
+                width: 36,
+                height: 36,
+                decoration: BoxDecoration(color: AppColors.primarySoft, borderRadius: AppRadius.input),
+                child: Icon(Icons.schedule_outlined, size: 20, color: AppColors.primary),
+              ),
+              const SizedBox(width: 12),
               Expanded(
-                child: GfTextField(
-                  key: ValueKey(folder),
-                  initialValue: folder,
-                  readOnly: true,
-                  prefixIcon: Icons.folder_open_outlined,
-                  hint: _folder.isEmpty ? 'پوشه پیش‌فرض' : null,
+                child: Text(
+                  'خروجی خودکار اکسل',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: AppTypography.sectionTitle,
+                ),
+              ),
+              const SizedBox(width: 12),
+              Text(
+                _enabled ? 'فعال' : 'غیرفعال',
+                style: AppTypography.caption.copyWith(
+                  color: _enabled ? AppColors.primary : AppColors.textSecondary,
                 ),
               ),
               const SizedBox(width: 8),
-              GfIconButton(icon: Icons.drive_folder_upload_outlined, tooltip: 'تغییر پوشه', size: 48, onPressed: _pickFolder),
-              const SizedBox(width: 8),
-              GfIconButton(
-                icon: Icons.restart_alt,
-                tooltip: 'بازگشت به پوشه پیش‌فرض',
-                size: 48,
-                onPressed: _folder.isEmpty ? null : () => setState(() => _folder = ''),
-              ),
-              const SizedBox(width: 8),
-              GfIconButton(
-                icon: Icons.open_in_new,
-                tooltip: 'باز کردن پوشه',
-                size: 48,
-                onPressed: () => _openPath(folder),
+              Switch(
+                value: _enabled,
+                onChanged: (v) => setState(() => _enabled = v),
+                activeThumbColor: AppColors.primaryDarkText,
+                activeTrackColor: AppColors.primary,
+                inactiveThumbColor: AppColors.textSecondary,
+                inactiveTrackColor: AppColors.input,
               ),
             ],
           ),
+          SizedBox(height: m.fieldGap + 4),
+          SettingsFormRow(
+            gap: m.fieldGap,
+            left: GfTextField(
+              label: 'تکرار',
+              prefixIcon: Icons.timer_outlined,
+              suffix: Text('ساعت', style: AppTypography.caption),
+              controller: _interval,
+              keyboardType: TextInputType.number,
+              enabled: _enabled,
+            ),
+            right: GfTextField(
+              label: 'نگهداری',
+              prefixIcon: Icons.layers_outlined,
+              suffix: Text('فایل', style: AppTypography.caption),
+              controller: _retention,
+              keyboardType: TextInputType.number,
+              enabled: _enabled,
+            ),
+          ),
+          SizedBox(height: m.fieldGap),
+          Padding(
+            padding: const EdgeInsetsDirectional.only(start: 2, bottom: 6),
+            child: Text(
+              'پوشه ذخیره فایل‌ها',
+              style: AppTypography.caption.copyWith(color: AppColors.textSecondary),
+            ),
+          ),
+          Container(
+            height: 52,
+            padding: const EdgeInsets.symmetric(horizontal: 14),
+            decoration: BoxDecoration(
+              color: AppColors.input,
+              borderRadius: AppRadius.input,
+              border: Border.all(color: AppColors.border),
+            ),
+            child: Row(
+              children: [
+                Icon(Icons.folder_open_outlined, size: 20, color: AppColors.textSecondary),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Tooltip(
+                    message: folder,
+                    child: Text(
+                      folder,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      textDirection: TextDirection.ltr,
+                      textAlign: TextAlign.right,
+                      style: AppTypography.caption.copyWith(
+                        color: _folder.isEmpty ? AppColors.textSecondary : AppColors.textPrimary,
+                      ),
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 20),
+                Container(width: 1, height: 24, color: AppColors.border),
+                const SizedBox(width: 8),
+                _PlainIconAction(icon: Icons.drive_folder_upload_outlined, tooltip: 'تغییر پوشه', onTap: _pickFolder),
+                _PlainIconAction(
+                  icon: Icons.restart_alt,
+                  tooltip: 'بازگشت به پوشه پیش‌فرض',
+                  onTap: _folder.isEmpty ? null : () => setState(() => _folder = ''),
+                ),
+                _PlainIconAction(icon: Icons.open_in_new, tooltip: 'باز کردن پوشه', onTap: () => _openPath(folder)),
+              ],
+            ),
+          ),
+          SizedBox(height: m.fieldGap + 6),
+          Align(
+            alignment: Alignment.centerLeft,
+            child: Wrap(
+              spacing: 10,
+              runSpacing: 8,
+              children: [
+                if (s.can(Permissions.backupCreate))
+                  GfSecondaryButton(
+                    label: 'اجرای اکنون',
+                    icon: Icons.play_arrow_outlined,
+                    compact: true,
+                    isLoading: _running,
+                    onPressed: _running ? null : _runNow,
+                  ),
+                GfPrimaryButton(
+                  label: 'ذخیره',
+                  icon: Icons.save_outlined,
+                  compact: true,
+                  isLoading: _saving,
+                  onPressed: _saving ? null : _save,
+                ),
+              ],
+            ),
+          ),
         ],
+      ),
+    );
+  }
+}
+
+/// Borderless small icon action used inside a field-like container.
+class _PlainIconAction extends StatelessWidget {
+  const _PlainIconAction({required this.icon, required this.tooltip, required this.onTap});
+
+  final IconData icon;
+  final String tooltip;
+  final VoidCallback? onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    return Tooltip(
+      message: tooltip,
+      child: InkResponse(
+        onTap: onTap,
+        radius: 20,
+        child: Padding(
+          padding: const EdgeInsets.all(8),
+          child: Icon(
+            icon,
+            size: 20,
+            color: onTap == null ? AppColors.textMuted : AppColors.textSecondary,
+          ),
+        ),
       ),
     );
   }
@@ -2399,13 +2920,12 @@ class _AutoExcelExportHistoryTableState extends State<_AutoExcelExportHistoryTab
   Widget build(BuildContext context) {
     return LedgerTable(
       title: 'سوابق خروجی خودکار اکسل',
-      subtitle: '۱۰۰ خروجی آخر همراه با مسیر کامل فایل',
       itemLabel: 'خروجی',
       isLoading: _loading,
-      minWidth: 900,
+      minWidth: 720,
       emptyText: 'هنوز خروجی خودکاری انجام نشده است.',
       columns: const [
-        LedgerColumn('زمان', flex: 2),
+        LedgerColumn('تاریخ', flex: 2),
         LedgerColumn('وضعیت', flex: 2),
         LedgerColumn('مسیر فایل', flex: 6),
         LedgerColumn('معاملات', flex: 1, numeric: true),
@@ -2420,7 +2940,7 @@ class _AutoExcelExportHistoryTableState extends State<_AutoExcelExportHistoryTab
             final missing = _missing.contains(path);
             final size = h['size_bytes'] as int?;
             return [
-              Text(DateFormatFa.dateTime(DateTime.parse(h['created_at'] as String))),
+              Text(DateFormatFa.date(DateTime.parse(h['created_at'] as String))),
               Align(
                 alignment: AlignmentDirectional.centerStart,
                 child: Tooltip(

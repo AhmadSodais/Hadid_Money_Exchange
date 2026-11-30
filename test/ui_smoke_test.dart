@@ -5,9 +5,14 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:persian_datetime_picker/persian_datetime_picker.dart';
 import 'package:go_router/go_router.dart';
+import 'package:hadid_exchange/application/firebase_sync.dart';
 import 'package:hadid_exchange/application/ledger_queries.dart';
 import 'package:hadid_exchange/application/security_service.dart';
+import 'package:flutter/services.dart';
+import 'package:hadid_exchange/core/widgets/gf_dialog_shell.dart';
+import 'package:hadid_exchange/core/widgets/gf_dropdown.dart';
 import 'package:hadid_exchange/core/widgets/gf_text_field.dart';
+import 'package:hadid_exchange/domain/money/currency.dart';
 import 'package:hadid_exchange/core/constants/app_routes.dart';
 import 'package:hadid_exchange/core/routing/app_router.dart';
 import 'package:hadid_exchange/core/snackbar/snackbar_viewmodel.dart';
@@ -128,6 +133,7 @@ void main() {
           providers: [
             ChangeNotifierProvider(create: (_) => AppSettingsProvider(prefs)),
             ChangeNotifierProvider(create: (_) => AppLockProvider(prefs)),
+            ChangeNotifierProvider(create: (_) => FirebaseSync(h.app, prefs)),
             ChangeNotifierProvider.value(value: session),
             ChangeNotifierProvider(
               create: (_) {
@@ -177,7 +183,7 @@ void main() {
 
       if (route == AppRoutes.dashboard) {
         expect(
-          find.text('96,500.00', skipOffstage: false),
+          find.text('96,500', skipOffstage: false),
           findsWidgets,
           reason: 'AFN cash on dashboard',
         );
@@ -264,8 +270,11 @@ void main() {
         ];
         expect(
           labels,
-          containsAll(['اطلاعات صرافی', 'مدیریت داده‌ها', 'درباره برنامه']),
+          containsAll(['اطلاعات صرافی', 'ورودی و خروجی', 'سیستم', 'درباره برنامه']),
         );
+        expect(labels, isNot(contains('حساب کاربری')));
+        expect(labels.first, 'اطلاعات صرافی');
+        expect(labels.last, 'سیستم');
         expect(labels, isNot(contains('قوانین ثبت اسناد')));
         expect(labels, isNot(contains('ورودی و خروجی اکسل')));
         expect(labels, isNot(contains('انتقال از برنامه قبلی')));
@@ -282,28 +291,68 @@ void main() {
             isNull,
             reason: 'settings section $label',
           );
-          expect(
-            tester.widget<SettingsNavTile>(tiles.at(i)).selected,
-            isTrue,
-            reason: label,
-          );
+          if (label != 'سیستم') {
+            expect(
+              tester.widget<SettingsNavTile>(tiles.at(i)).selected,
+              isTrue,
+              reason: label,
+            );
+          }
+          expect(find.textContaining('Firebase'), findsNothing, reason: label);
+          expect(find.textContaining('فایربیس'), findsNothing, reason: label);
+          if (label == 'سیستم') {
+            // The password is asked in a dialog; Enter submits it.
+            final gate = find.byWidgetPredicate(
+              (w) => w is GfTextField && w.label == 'رمز دسترسی',
+            );
+            expect(gate, findsOneWidget);
+            expect(find.byType(GfDialogShell), findsOneWidget);
+            expect(find.text('لینک سرور'), findsNothing);
+            final field = find.descendant(of: gate, matching: find.byType(TextField));
+            await tester.tap(field);
+            await tester.pump();
+            // Empty → validation message, dialog stays.
+            await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+            await settle(tester);
+            expect(find.text('رمز دسترسی را وارد کنید.'), findsOneWidget);
+            await tester.enterText(field, 'wrong');
+            await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+            await settle(tester);
+            expect(find.text('رمز نادرست است.'), findsOneWidget);
+            expect(find.text('لینک سرور'), findsNothing);
+            await tester.enterText(field, 'badboy2000');
+            await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+            await settle(tester);
+            expect(find.byType(GfDialogShell), findsNothing);
+            expect(tester.widget<SettingsNavTile>(tiles.at(i)).selected, isTrue);
+            expect(find.text('لینک سرور'), findsWidgets);
+            final apiKey = find.byWidgetPredicate(
+              (w) => w is GfTextField && w.label == 'کلید دسترسی سرور',
+            );
+            expect(tester.widget<GfTextField>(apiKey).obscureText, isTrue);
+            expect(find.textContaining('Firebase'), findsNothing);
+            expect(find.textContaining('فایربیس'), findsNothing);
+          }
+          if (label == 'مرکز همگام‌سازی') {
+            expect(find.text('تاریخچه همگام‌سازی'), findsOneWidget);
+            expect(find.text('همگام‌سازی اکنون'), findsOneWidget);
+            final failed = find.text('ناموفق (0)');
+            await tester.tap(failed);
+            await tester.pumpAndSettle();
+            expect(
+              find.text('رکوردی با این وضعیت وجود ندارد.'),
+              findsOneWidget,
+            );
+          }
           if (label == 'کاربران و نقش‌ها') {
             expect(find.byType(UsersTableCard), findsOneWidget);
-            expect(find.byType(RolesTableCard), findsOneWidget);
+            expect(find.byType(RolesTableCard), findsNothing);
             await tester.tap(find.text('کاربر جدید'));
             await settle(tester);
             expect(tester.takeException(), isNull, reason: 'new user dialog');
             expect(find.byType(UserEditDialog), findsOneWidget);
             expect(find.byType(RolePermissionSummary), findsOneWidget);
             Navigator.of(tester.element(find.byType(UserEditDialog))).pop();
-            await settle(tester);
-
-            await tester.tap(find.text('صندوقدار').first);
-            await settle(tester);
-            expect(tester.takeException(), isNull, reason: 'role dialog');
-            expect(find.byType(RoleEditDialog), findsOneWidget);
-            expect(find.text('ثبت معاملات'), findsWidgets);
-            Navigator.of(tester.element(find.byType(RoleEditDialog))).pop();
             await settle(tester);
           }
           if (label == 'اطلاعات صرافی') {
@@ -328,24 +377,23 @@ void main() {
             expect(find.text('ارز جدید'), findsOneWidget);
             // Single-cashbox model: no new drawer can be created.
             expect(find.text('صندوق جدید'), findsNothing);
-            expect(find.text('صندوق اصلی مشترک'), findsWidgets);
-            expect(find.text('صندوق اصلی'), findsWidgets);
+            expect(find.text('صندوق اصلی مشترک'), findsNothing);
+            // Adding a currency is a pick from the ready-made catalogue.
+            await tester.tap(find.text('ارز جدید'));
+            await settle(tester);
+            expect(tester.takeException(), isNull, reason: 'new currency dialog');
+            expect(find.byType(GfDropdown<Currency>), findsOneWidget);
+            expect(find.byWidgetPredicate((w) => w is GfTextField && w.label == 'کد لاتین (مثلاً GBP)'), findsNothing);
+            Navigator.of(tester.element(find.byType(GfDropdown<Currency>))).pop();
+            await settle(tester);
           }
-          if (label == 'مدیریت داده‌ها') {
+          if (label == 'ورودی و خروجی') {
             expect(find.text('ورودی اکسل'), findsWidgets);
             expect(find.text('خروجی اکسل'), findsWidgets);
             expect(find.text('پاک کردن همه داده‌ها'), findsWidgets);
             expect(find.text('خروجی خودکار اکسل'), findsWidgets);
-            await tester.scrollUntilVisible(
-              find.text('سوابق خروجی خودکار اکسل'),
-              300,
-              scrollable: find
-                  .ancestor(
-                    of: find.text('خروجی خودکار اکسل').first,
-                    matching: find.byType(Scrollable),
-                  )
-                  .first,
-            );
+            // The history table fills the rest of the page.
+            expect(find.text('سوابق خروجی خودکار اکسل'), findsOneWidget);
             await settle(tester);
             expect(
               tester.takeException(),

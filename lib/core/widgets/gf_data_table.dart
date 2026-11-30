@@ -46,12 +46,16 @@ class GfTableColumn {
     this.flex = 1,
     this.width,
     this.alignment = AlignmentDirectional.centerStart,
+    this.icon,
   });
 
   final String label;
   final int flex;
   final double? width;
   final AlignmentGeometry alignment;
+
+  /// Optional small icon shown before the label in the header.
+  final IconData? icon;
 }
 
 class GfDataTable extends StatefulWidget {
@@ -64,6 +68,7 @@ class GfDataTable extends StatefulWidget {
     this.titleCount,
     this.subtitle,
     this.actions = const [],
+    this.stackActions,
     this.tabs,
     this.empty,
     this.isLoading = false,
@@ -90,6 +95,10 @@ class GfDataTable extends StatefulWidget {
   final int? titleCount;
   final String? subtitle;
   final List<Widget> actions;
+
+  /// Forces the actions below the title (true) or beside it (false);
+  /// by default they stack on narrow headers or with two or more actions.
+  final bool? stackActions;
   final Widget? tabs;
   final Widget? empty;
   final bool isLoading;
@@ -298,8 +307,9 @@ class _GfDataTableState extends State<GfDataTable> {
               children: [
                 LayoutBuilder(
                   builder: (context, headerConstraints) {
-                    final stackActions = headerConstraints.maxWidth < 960 ||
-                        widget.actions.length >= 2;
+                    final stackActions = widget.stackActions ??
+                        (headerConstraints.maxWidth < 960 ||
+                            widget.actions.length >= 2);
                     final titleBlock = widget.title != null
                         ? Column(
                             crossAxisAlignment: CrossAxisAlignment.start,
@@ -525,6 +535,8 @@ class _Header extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final useUppercase = locale.languageCode == 'en';
+    final headerColor =
+        AppColors.isLight ? AppColors.lightPrimary900 : AppColors.textSecondary;
     return Directionality(
       textDirection: textDirection,
       child: Container(
@@ -545,13 +557,12 @@ class _Header extends StatelessWidget {
                   overflow: TextOverflow.ellipsis,
                   softWrap: false,
                   style: AppTypography.caption.copyWith(
-                    color: AppColors.isLight
-                        ? AppColors.lightPrimary900
-                        : AppColors.textSecondary,
+                    color: headerColor,
                     fontWeight: FontWeight.w500,
                     fontSize: 13,
                   ),
                 ),
+                headerColor,
               ),
           ],
         ),
@@ -559,12 +570,25 @@ class _Header extends StatelessWidget {
     );
   }
 
-  Widget _cell(GfTableColumn column, Widget child) {
+  Widget _cell(GfTableColumn column, Widget child, Color color) {
+    final icon = column.icon;
+    // With an icon the label hugs it (the column alignment still applies);
+    // without one the label fills the cell as before.
+    final content = icon == null
+        ? SizedBox(width: double.infinity, child: child)
+        : Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(icon, size: 15, color: color),
+              const SizedBox(width: 6),
+              Flexible(child: child),
+            ],
+          );
     final aligned = Padding(
       padding: const EdgeInsets.symmetric(horizontal: kGfCellPadding),
       child: Align(
         alignment: column.alignment,
-        child: SizedBox(width: double.infinity, child: child),
+        child: content,
       ),
     );
     if (column.width != null) {

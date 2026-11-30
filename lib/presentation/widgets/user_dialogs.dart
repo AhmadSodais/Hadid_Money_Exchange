@@ -186,9 +186,7 @@ class _UserEditDialogState extends State<UserEditDialog> {
       icon: existing == null ? Icons.person_add_alt : Icons.manage_accounts_outlined,
       iconColor: AppColors.primary,
       title: existing == null ? 'کاربر جدید' : 'ویرایش کاربر',
-      subtitle: existing == null
-          ? 'کاربر با نام ورود و رمز خودش وارد برنامه می‌شود و فقط دسترسی‌های نقشش را دارد.'
-          : 'نام ورود فعلی: ${existing.username}',
+      subtitle: existing == null ? null : 'نام ورود فعلی: ${existing.username}',
       cancelLabel: 'انصراف',
       onCancel: () => Navigator.of(context).pop(),
       primaryLabel: existing == null ? 'ساختن کاربر' : 'ذخیره',
@@ -201,71 +199,91 @@ class _UserEditDialogState extends State<UserEditDialog> {
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          DialogResponsiveRow(children: [
-            GfTextField(
-              label: 'نام کامل',
-              hint: 'نامی که در برنامه نمایش داده می‌شود',
-              prefixIcon: Icons.person_outline,
-              controller: _name,
-              required: true,
-              autofocus: true,
+          DialogStepCard(
+            number: 1,
+            title: 'مشخصات کاربر',
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                DialogResponsiveRow(children: [
+                  GfTextField(
+                    label: 'نام کامل',
+                    prefixIcon: Icons.person_outline,
+                    controller: _name,
+                    required: true,
+                    autofocus: true,
+                  ),
+                  GfTextField(
+                    label: 'شماره تماس',
+                    hint: '0700123456',
+                    prefixIcon: Icons.phone_outlined,
+                    controller: _phone,
+                    keyboardType: TextInputType.phone,
+                  ),
+                ]),
+                const SizedBox(height: 14),
+                GfTextField(
+                  label: 'نام ورود (یوزرنیم)',
+                  hint: 'cashier1',
+                  prefixIcon: Icons.alternate_email_rounded,
+                  controller: _username,
+                  required: true,
+                  textAlign: TextAlign.left,
+                ),
+              ],
             ),
-            GfTextField(
-              label: 'شماره تماس',
-              hint: 'مثلاً 0700123456',
-              prefixIcon: Icons.phone_outlined,
-              controller: _phone,
-              keyboardType: TextInputType.phone,
+          ),
+          const SizedBox(height: 12),
+          DialogStepCard(
+            number: 2,
+            title: 'نقش و دسترسی',
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                GfDropdown<RoleRecord>(
+                  label: 'نقش',
+                  required: true,
+                  prefixIcon: Icons.admin_panel_settings_outlined,
+                  items: widget.roles,
+                  value: role,
+                  enabled: lock == null,
+                  labelBuilder: (r) => r.name,
+                  onChanged: (r) => setState(() => _role = r),
+                ),
+                if (lock != null) ...[
+                  const SizedBox(height: 6),
+                  Text(lock, style: AppTypography.caption.copyWith(color: AppColors.textSecondary)),
+                ],
+                if (role != null) ...[
+                  const SizedBox(height: 10),
+                  RolePermissionSummary(role: role),
+                  if (!role.isAdmin) ...[
+                    const SizedBox(height: 12),
+                    _MoreAccessSection(
+                      role: role,
+                      enabled: _moreAccess,
+                      extras: _extras,
+                      onEnabled: (on) => setState(() => _moreAccess = on),
+                      onToggle: (code, on) => setState(() => on ? _extras.add(code) : _extras.remove(code)),
+                      onToggleAll: (codes, on) =>
+                          setState(() => on ? _extras.addAll(codes) : _extras.removeAll(codes)),
+                    ),
+                  ],
+                ],
+              ],
             ),
-          ]),
-          const SizedBox(height: 14),
-          GfTextField(
-            label: 'نام ورود (یوزرنیم)',
-            hint: 'مثلاً ahmad یا cashier1',
-            prefixIcon: Icons.alternate_email_rounded,
-            controller: _username,
-            required: true,
-            textAlign: TextAlign.left,
           ),
-          const SizedBox(height: 14),
-          GfDropdown<RoleRecord>(
-            label: 'نقش',
-            required: true,
-            prefixIcon: Icons.admin_panel_settings_outlined,
-            items: widget.roles,
-            value: role,
-            enabled: lock == null,
-            labelBuilder: (r) => r.name,
-            onChanged: (r) => setState(() => _role = r),
-          ),
-          if (lock != null) ...[
-            const SizedBox(height: 6),
-            Text(lock, style: AppTypography.caption.copyWith(color: AppColors.textSecondary)),
-          ],
-          if (role != null) ...[
-            const SizedBox(height: 10),
-            RolePermissionSummary(role: role),
-            if (!role.isAdmin) ...[
-              const SizedBox(height: 12),
-              _MoreAccessSection(
-                role: role,
-                enabled: _moreAccess,
-                extras: _extras,
-                onEnabled: (on) => setState(() => _moreAccess = on),
-                onToggle: (code, on) => setState(() => on ? _extras.add(code) : _extras.remove(code)),
-                onToggleAll: (codes, on) => setState(() => on ? _extras.addAll(codes) : _extras.removeAll(codes)),
-              ),
-            ],
-          ],
           if (existing == null) ...[
-            const SizedBox(height: 14),
-            DialogResponsiveRow(children: [
-              PasswordField(controller: _password, label: 'رمز عبور', hint: 'حداقل ۶ کاراکتر'),
-              PasswordField(controller: _repeat, label: 'تکرار رمز عبور', onSubmitted: (_) => _save()),
-            ]),
-            const SizedBox(height: 14),
-            const DialogInfoBanner(
-              message: 'رمز را به کاربر بدهید؛ او می‌تواند بعداً از بخش «حساب کاربری» در تنظیمات، رمز خودش را تغییر دهد.',
+            const SizedBox(height: 12),
+            DialogStepCard(
+              number: 3,
+              title: 'رمز عبور',
+              child: DialogResponsiveRow(children: [
+                PasswordField(controller: _password, label: 'رمز عبور', hint: 'حداقل ۶ کاراکتر'),
+                PasswordField(controller: _repeat, label: 'تکرار رمز عبور', onSubmitted: (_) => _save()),
+              ]),
             ),
           ],
         ],
@@ -309,15 +327,14 @@ class _MoreAccessSection extends StatelessWidget {
             onChanged: onEnabled,
             activeThumbColor: AppColors.primary,
             secondary: Icon(Icons.add_moderator_outlined, color: AppColors.primary),
-            title: Text('دسترسی بیشتر برای این کاربر', style: AppTypography.bodySemiBold),
-            subtitle: Text(
-              enabled
-                  ? (added == 0
-                      ? 'دسترسی‌هایی را که علاوه بر نقش «${role.name}» لازم است تیک بزنید.'
-                      : '$added دسترسی علاوه بر نقش «${role.name}» داده می‌شود.')
-                  : 'بدون تغییر نقش، فقط به همین کاربر دسترسی‌های اضافه بدهید.',
-              style: AppTypography.caption.copyWith(color: AppColors.textSecondary),
-            ),
+            dense: true,
+            title: Text('دسترسی اضافه', style: AppTypography.bodySemiBold),
+            subtitle: enabled && added > 0
+                ? Text(
+                    '$added دسترسی اضافه',
+                    style: AppTypography.caption.copyWith(color: AppColors.textSecondary),
+                  )
+                : null,
           ),
         ),
         if (enabled) ...[
@@ -355,37 +372,16 @@ class RolePermissionSummary extends StatelessWidget {
       for (final code in Permissions.all.keys)
         if (role.permissions.contains(code)) code,
     ];
-    return Container(
-      padding: const EdgeInsets.all(12),
-      decoration: BoxDecoration(
-        color: AppColors.input,
-        borderRadius: AppRadius.input,
-        border: Border.all(color: AppColors.border),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          Text(
-            'دسترسی‌های نقش «${role.name}» (${granted.length} از ${Permissions.all.length})',
-            style: AppTypography.caption.copyWith(color: AppColors.textSecondary),
-          ),
-          const SizedBox(height: 8),
-          if (granted.isEmpty)
-            Text(
-              'فقط مشاهده داشبورد، مشتریان و نرخ‌ها؛ هیچ عملیاتی مجاز نیست.',
-              style: AppTypography.caption,
-            )
-          else
-            Wrap(
-              spacing: 6,
-              runSpacing: 6,
-              children: [
-                for (final code in granted)
-                  GfStatusBadge(label: Permissions.all[code]!, color: AppColors.primary, compact: true),
-              ],
-            ),
-        ],
-      ),
+    if (granted.isEmpty) {
+      return Text('فقط مشاهده', style: AppTypography.caption.copyWith(color: AppColors.textSecondary));
+    }
+    return Wrap(
+      spacing: 6,
+      runSpacing: 6,
+      children: [
+        for (final code in granted)
+          GfStatusBadge(label: Permissions.all[code]!, color: AppColors.primary, compact: true),
+      ],
     );
   }
 }

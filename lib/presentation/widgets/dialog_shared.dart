@@ -10,11 +10,15 @@ class DialogResponsiveRow extends StatelessWidget {
     required this.children,
     this.gap = 12,
     this.breakpoint = 420,
+    this.stretch = false,
   });
 
   final List<Widget> children;
   final double gap;
   final double breakpoint;
+
+  /// Side-by-side children share the height of the tallest one.
+  final bool stretch;
 
   @override
   Widget build(BuildContext context) {
@@ -33,8 +37,8 @@ class DialogResponsiveRow extends StatelessWidget {
             ],
           );
         }
-        return Row(
-          crossAxisAlignment: CrossAxisAlignment.start,
+        final row = Row(
+          crossAxisAlignment: stretch ? CrossAxisAlignment.stretch : CrossAxisAlignment.start,
           children: [
             for (var i = 0; i < children.length; i++) ...[
               if (i > 0) SizedBox(width: gap),
@@ -42,6 +46,7 @@ class DialogResponsiveRow extends StatelessWidget {
             ],
           ],
         );
+        return stretch ? IntrinsicHeight(child: row) : row;
       },
     );
   }
@@ -287,6 +292,55 @@ class GfChoiceChips<T> extends StatelessWidget {
       spacing: 8,
       runSpacing: 8,
       children: [for (final o in options) chip(o)],
+    );
+  }
+}
+
+/// A numbered group of fields ("1. …", "2. …") so a dialog reads top to
+/// bottom as simple steps.
+class DialogStepCard extends StatelessWidget {
+  const DialogStepCard({super.key, required this.number, required this.title, required this.child});
+
+  final int number;
+  final String title;
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      padding: const EdgeInsets.all(14),
+      decoration: BoxDecoration(
+        color: AppColors.surface,
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: AppColors.border),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Row(
+            children: [
+              Container(
+                width: 24,
+                height: 24,
+                alignment: Alignment.center,
+                decoration: BoxDecoration(color: AppColors.primary, shape: BoxShape.circle),
+                child: Text(
+                  '$number',
+                  style: AppTypography.caption.copyWith(
+                    color: AppColors.onPrimary,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+              ),
+              const SizedBox(width: 10),
+              Expanded(child: Text(title, style: AppTypography.bodyMedium)),
+            ],
+          ),
+          const SizedBox(height: 12),
+          child,
+        ],
+      ),
     );
   }
 }

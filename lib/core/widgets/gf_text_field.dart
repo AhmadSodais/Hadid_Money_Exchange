@@ -34,6 +34,7 @@ class GfTextField extends StatefulWidget {
     this.prefixIcon,
     this.suffix,
     this.suffixIcon,
+    this.suffixIconWidget,
     this.enabled = true,
     this.readOnly = false,
     this.obscureText = false,
@@ -50,7 +51,13 @@ class GfTextField extends StatefulWidget {
     this.height,
     this.textAlign = TextAlign.start,
     this.borderless = false,
+    this.borderRadius,
+    this.expands = false,
   });
+
+  /// Fills a fixed [height] with a multi-line field (text starts at the top).
+  /// Needs [height]; without it the field behaves like a normal one.
+  final bool expands;
 
   final String? label;
   final String? hint;
@@ -65,6 +72,7 @@ class GfTextField extends StatefulWidget {
   final IconData? prefixIcon;
   final Widget? suffix;
   final IconData? suffixIcon;
+  final Widget? suffixIconWidget;
   final bool enabled;
   final bool readOnly;
   final bool obscureText;
@@ -87,6 +95,9 @@ class GfTextField extends StatefulWidget {
   /// No outline chrome (e.g. qty stepper cell inside an existing border).
   final bool borderless;
 
+  /// Override for the outline corners. Defaults to [AppRadius.input].
+  final BorderRadius? borderRadius;
+
   @override
   State<GfTextField> createState() => _GfTextFieldState();
 }
@@ -98,8 +109,11 @@ class _GfTextFieldState extends State<GfTextField> {
   bool _focused = false;
   String? _validationError;
 
+  bool get _expands => widget.expands && widget.height != null && !widget.obscureText;
+
   bool get _isSingleLine {
     if (widget.obscureText) return true;
+    if (_expands) return false;
     final max = widget.maxLines ?? 1;
     final min = widget.minLines ?? 1;
     return max <= 1 && min <= 1;
@@ -236,8 +250,9 @@ class _GfTextFieldState extends State<GfTextField> {
         enabled: widget.enabled,
         readOnly: widget.readOnly,
         obscureText: widget.obscureText,
-        maxLines: maxLines,
-        minLines: minLines,
+        maxLines: _expands ? null : maxLines,
+        minLines: _expands ? null : minLines,
+        expands: _expands,
         maxLength: widget.maxLength,
         autofocus: widget.autofocus,
         onTap: widget.onTap,
@@ -254,15 +269,15 @@ class _GfTextFieldState extends State<GfTextField> {
         // the trailing edge unless [textAlign] is explicitly center.
         textAlign: widget.numberMode
             ? (widget.textAlign == TextAlign.center
-                ? TextAlign.center
-                : (Directionality.of(context) == TextDirection.rtl
-                    ? TextAlign.right
-                    : TextAlign.left))
+                  ? TextAlign.center
+                  : (Directionality.of(context) == TextDirection.rtl
+                        ? TextAlign.right
+                        : TextAlign.left))
             : widget.textAlign,
         textDirection: widget.numberMode
             ? TextDirection.ltr
             : Directionality.of(context),
-        textAlignVertical: TextAlignVertical.center,
+        textAlignVertical: _expands ? TextAlignVertical.top : TextAlignVertical.center,
         decoration: InputDecoration(
           hintText: (widget.hint != null && widget.hint!.trim().isNotEmpty)
               ? widget.hint
@@ -286,10 +301,17 @@ class _GfTextFieldState extends State<GfTextField> {
               ? BoxConstraints(minWidth: 40, minHeight: controlH - 2)
               : null,
           prefix: widget.prefix,
-          suffixIcon: widget.suffixIcon != null
-              ? Icon(widget.suffixIcon, size: 18, color: AppColors.textMuted)
-              : null,
-          suffixIconConstraints: widget.suffixIcon != null
+          suffixIcon:
+              widget.suffixIconWidget ??
+              (widget.suffixIcon != null
+                  ? Icon(
+                      widget.suffixIcon,
+                      size: 18,
+                      color: AppColors.textMuted,
+                    )
+                  : null),
+          suffixIconConstraints:
+              widget.suffixIcon != null || widget.suffixIconWidget != null
               ? BoxConstraints(minWidth: 40, minHeight: controlH - 2)
               : null,
           suffix: widget.suffix,
@@ -298,7 +320,7 @@ class _GfTextFieldState extends State<GfTextField> {
       ),
     );
 
-    final sized = _isSingleLine
+    final sized = (_isSingleLine || _expands)
         ? SizedBox(height: controlH, child: textField)
         : textField;
 
@@ -307,7 +329,7 @@ class _GfTextFieldState extends State<GfTextField> {
         : DecoratedBox(
             decoration: BoxDecoration(
               color: widget.enabled ? AppColors.input : AppColors.surface,
-              borderRadius: AppRadius.input,
+              borderRadius: widget.borderRadius ?? AppRadius.input,
               border: Border.all(color: borderColor, width: borderWidth),
             ),
             child: sized,

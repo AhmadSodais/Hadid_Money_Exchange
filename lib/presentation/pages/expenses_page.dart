@@ -3,10 +3,6 @@ import 'package:provider/provider.dart';
 
 import '../../application/ledger_queries.dart';
 import '../../application/read_models.dart';
-import '../../core/constants/app_assets.dart';
-import '../../core/theme/app_colors.dart';
-import '../../core/theme/app_radius.dart';
-import '../../core/theme/app_spacing.dart';
 import '../../core/theme/app_typography.dart';
 import '../../core/widgets/widgets.dart';
 import '../../domain/money/currency.dart';
@@ -105,9 +101,8 @@ class _ExpensesPageState extends State<ExpensesPage> with RevisionReload {
     final totals = _totals;
     return PageScaffold(
       title: 'مصارف',
-      subtitle: 'مصارف صرافی (کرایه، معاش، برق…) که از صندوق اصلی مشترک پرداخت می‌شوند',
       searchController: _search,
-      searchHint: 'شماره سند یا شرح مصرف',
+      searchHint: 'جستجوی مصارف…',
       onSearch: (_) => reload(),
       actions: [
         GfDateFilter(
@@ -119,7 +114,7 @@ class _ExpensesPageState extends State<ExpensesPage> with RevisionReload {
         ),
         if (s.can(Permissions.transactionsPost))
           GfPrimaryButton(
-            label: 'مصرف جدید',
+            label: 'افزودن مصرف',
             icon: Icons.add,
             onPressed: () => ExpenseDialog.show(context),
           ),
@@ -127,27 +122,15 @@ class _ExpensesPageState extends State<ExpensesPage> with RevisionReload {
       body: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          Wrap(
-            spacing: 12,
-            runSpacing: 8,
-            children: [
-              GfCountBox(label: 'تعداد مصارف', count: _rows.length, icon: AppAssets.expensesFilled),
-              for (final e in totals.entries)
-                _TotalBox(
-                  label: 'مجموع ${s.currency(e.key)?.nameFa ?? e.key}',
-                  value: MoneyFormat.amount(e.value, s.currency(e.key)),
-                ),
-            ],
-          ),
-          const SizedBox(height: AppSpacing.md),
           Expanded(
             child: LedgerTable(
-              title: 'مصارف ثبت‌شده',
-              titleCount: _rows.length,
-              subtitle: 'برای جزئیات روی ردیف کلیک کنید؛ ویرایش و حذف از منوی ⋮ انتهای ردیف.',
+              title: 'کل مصارف: ${_rows.length}',
+              subtitle: totals.isEmpty
+                  ? null
+                  : 'مجموع: ${totals.entries.map((e) => MoneyFormat.withName(e.value, s.currency(e.key), fallbackCode: e.key)).join('  ·  ')}',
               isLoading: _loading,
               minWidth: 760,
-              itemLabel: 'مصرف',
+              itemLabel: 'رکورد',
               emptyText: 'مصرفی یافت نشد.',
               emptyHint: 'بازه تاریخ را تغییر دهید یا با «مصرف جدید» یک مصرف ثبت کنید.',
               actions: [
@@ -199,40 +182,6 @@ class _ExpensesPageState extends State<ExpensesPage> with RevisionReload {
               ],
               onTapRow: (i) => TransactionDetailDialog.show(context, _rows[i].id),
             ),
-          ),
-        ],
-      ),
-    );
-  }
-}
-
-/// Total amount of one currency, styled like [GfCountBox].
-class _TotalBox extends StatelessWidget {
-  const _TotalBox({required this.label, required this.value});
-
-  final String label;
-  final String value;
-
-  @override
-  Widget build(BuildContext context) {
-    final color = transactionTypeColor(TransactionType.expense);
-    return Container(
-      constraints: const BoxConstraints(minWidth: 140),
-      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-      decoration: BoxDecoration(
-        color: AppColors.card,
-        borderRadius: AppRadius.card,
-        border: Border.all(color: AppColors.border),
-      ),
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Text(label, style: AppTypography.label.copyWith(fontSize: 11)),
-          const SizedBox(width: AppSpacing.sm),
-          Text(
-            value,
-            textDirection: TextDirection.ltr,
-            style: AppTypography.kpiValue.copyWith(fontSize: 20, color: color),
           ),
         ],
       ),

@@ -132,6 +132,22 @@ class _CustomerStatementPageState extends State<CustomerStatementPage> with Revi
     };
   }
 
+  /// A conversion shows only its details (`تبدیل دالر به افغانی`), in Persian
+  /// currency names, not the stored note.
+  String _descriptionText(PostedTransaction t, AppSession s, ({_Money? received, _Money? paid}) sides) {
+    if (_isConversion(t)) {
+      final from = sides.received;
+      final to = sides.paid;
+      if (from == null || to == null) return '—';
+      final fromName = s.currency(from.code)?.nameFa ?? from.code ?? '';
+      final toName = s.currency(to.code)?.nameFa ?? to.code ?? '';
+      if (t.description?.trim().startsWith(kDebtPaymentNote) ?? false) return '$kDebtPaymentNote $toName با $fromName';
+      return 'تبدیل $fromName به $toName';
+    }
+    final note = t.description?.trim();
+    return (note != null && note.isNotEmpty) ? note : '—';
+  }
+
   List<Widget> _row(PostedTransaction t, AppSession s) {
     final sides = _sides(t);
     final (String, Color)? status = t.wasEdited
@@ -141,28 +157,24 @@ class _CustomerStatementPageState extends State<CustomerStatementPage> with Revi
             : t.replacesTransactionId != null
                 ? ('ویرایش‌شده', AppColors.primary)
                 : null;
-    final tags = [
-      if (_isConversion(t)) ('تبدیل ارز', AppColors.info),
-      ?status,
-    ];
+    final tags = [?status];
     final description = Text(
-      (t.description?.trim().isNotEmpty ?? false) ? t.description!.trim() : '—',
+      _descriptionText(t, s, sides),
       maxLines: 2,
       overflow: TextOverflow.ellipsis,
       style: AppTypography.body.copyWith(color: AppColors.textSecondary),
     );
     return [
       Text(DateFormatFa.business(t.effectiveDate), style: AppTypography.body),
-      Text(t.referenceNo, style: AppTypography.caption, textDirection: TextDirection.ltr),
-      TransactionTypeBadge(t.type),
+      _TypeChip(t.type),
       _MoneyCell(sides.received, session: s, color: AppColors.success, faded: !t.isActive),
       _MoneyCell(sides.paid, session: s, color: AppColors.error, faded: !t.isActive),
       Text(
         t.isExchange && t.rate != null ? MoneyFormat.rate(t.rate!) : '—',
         textDirection: TextDirection.ltr,
-        style: AppTypography.body.copyWith(color: t.isExchange ? AppColors.textPrimary : AppColors.textMuted),
+        style: (t.isExchange ? AppTypography.bodySemiBold : AppTypography.body)
+            .copyWith(color: t.isExchange ? AppColors.textPrimary : AppColors.textMuted),
       ),
-      const SizedBox.shrink(),
       if (tags.isNotEmpty)
         Row(
           children: [
@@ -222,9 +234,6 @@ class _CustomerStatementPageState extends State<CustomerStatementPage> with Revi
         _currencyCode != null || _typeFilter != _TypeFilter.all || _search.text.trim().isNotEmpty;
     return PageScaffold(
       title: customer == null ? 'صورت‌حساب مشتری' : 'صورت‌حساب ${customer.name}',
-      subtitle: customer == null
-          ? null
-          : [customer.code, if (customer.phone != null) customer.phone!].join('  ·  '),
       leading: null,
       actions: [
         // GfFilterChip(
@@ -283,19 +292,21 @@ class _CustomerStatementPageState extends State<CustomerStatementPage> with Revi
                     spacing: gap,
                     runSpacing: gap,
                     children: [
+                      // Only currencies with a balance (held or owed) get a card.
                       for (final b in _balances)
-                        if (s.currency(b.currency) case final cur?)
-                          SizedBox(
-                            width: cardWidth,
-                            child: _BalanceCard(
-                              currency: cur,
-                              positionMinor: b.positionMinor,
-                              selected: _currencyCode == cur.code,
-                              onTap: () => setState(
-                                () => _currencyCode = _currencyCode == cur.code ? null : cur.code,
+                        if (b.positionMinor != 0)
+                          if (s.currency(b.currency) case final cur?)
+                            SizedBox(
+                              width: cardWidth,
+                              child: _BalanceCard(
+                                currency: cur,
+                                positionMinor: b.positionMinor,
+                                selected: _currencyCode == cur.code,
+                                onTap: () => setState(
+                                  () => _currencyCode = _currencyCode == cur.code ? null : cur.code,
+                                ),
                               ),
                             ),
-                          ),
                     ],
                   );
                 }),
@@ -315,7 +326,8 @@ class _CustomerStatementPageState extends State<CustomerStatementPage> with Revi
                             panelWidth: 300,
                             options: [
                               for (final f in _TypeFilter.values)
-                                GfMenuFilterOption(
+                                if (!(customer.isWalkIn && f.needsAccount))
+                                  GfMenuFilterOption(
                                   value: f,
                                   label: f.label,
                                   icon: f.icon,
@@ -350,30 +362,34 @@ class _CustomerStatementPageState extends State<CustomerStatementPage> with Revi
                           GfSearchField(
                             controller: _search,
                             width: 240,
-                            hintText: 'شماره سند، نوع معامله یا شرح',
+                            hintText: 'نوع معامله، ارز یا شرح',
                             showShortcutHint: false,
                             onChanged: (_) => setState(() {}),
                           ),
                         ],
                       ),
                     ],
-                    minWidth: 1000,
+                    // Fixed columns plus the smallest comfortable width of the two
+                    // amount columns; they share any extra space.
+                    minWidth: 980,
                     itemLabel: 'معامله',
                     emptyText: filtered
                         ? 'معامله‌ای با این جستجو یا فیلتر یافت نشد.'
                         : 'در این دوره معامله‌ای ثبت نشده است.',
                     emptyHint: filtered ? 'ارز، نوع معامله یا عبارت جستجو را تغییر دهید.' : null,
-                    // Equal shares, so the columns spread evenly across the whole row.
+                    // Fixed widths for the narrow columns; the two amount columns are
+                    // flexible and take any spare width, while the rate and description
+                    // keep their compact widths.
                     columns: const [
-                      LedgerColumn('تاریخ'),
-                      LedgerColumn('شماره سند'),
-                      LedgerColumn('نوع معامله'),
-                      LedgerColumn('دریافت از مشتری', numeric: true),
-                      LedgerColumn('پرداخت به مشتری', numeric: true),
-                      LedgerColumn('نرخ', numeric: true),
-                      // The rate hugs its end edge; this gap keeps it off the description.
-                      LedgerColumn('', width: 24),
-                      LedgerColumn('شرح'),
+                      LedgerColumn('تاریخ', width: 96, icon: Icons.calendar_today_outlined),
+                      // Widest type shown often: «بیلانس افتتاحیه» (icon chip + header).
+                      LedgerColumn('نوع معامله', width: 160, icon: Icons.layers_outlined),
+                      LedgerColumn('دریافت از مشتری',
+                          numeric: true, flex: GfColumnFlex.amount, icon: Icons.arrow_downward_rounded),
+                      LedgerColumn('پرداخت به مشتری',
+                          numeric: true, flex: GfColumnFlex.amount, icon: Icons.arrow_upward_rounded),
+                      LedgerColumn('نرخ', numeric: true, width: 80, icon: Icons.compare_arrows_rounded),
+                      LedgerColumn('شرح', width: 200, icon: Icons.notes_rounded),
                       LedgerColumn.actions(),
                     ],
                     rows: [for (final t in txs) _row(t, s)],
@@ -420,6 +436,10 @@ enum _TypeFilter {
   final IconData icon;
   final Set<TransactionType>? types;
 
+  /// Only customers with an account can have these; walk-in customers
+  /// (مشتری متفرقه) deal cash-only, so the filter hides them for them.
+  bool get needsAccount => this == receipt || this == payment || this == conversion || this == other;
+
   bool matches(PostedTransaction t) => switch (this) {
         all || changed => true,
         conversion => _isConversion(t),
@@ -454,7 +474,73 @@ class _StatusTag extends StatelessWidget {
   }
 }
 
-/// Amount with its currency name in the side's colour, or a muted dash.
+/// Rounded, tinted chip in a side's colour (amount or dash).
+class _AmountPill extends StatelessWidget {
+  const _AmountPill({required this.color, required this.child});
+
+  final Color color;
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+      decoration: BoxDecoration(
+        color: color.withValues(alpha: 0.12),
+        borderRadius: AppRadius.pill,
+        border: Border.all(color: color.withValues(alpha: 0.35)),
+      ),
+      child: child,
+    );
+  }
+}
+
+/// Icon and label chip for the transaction type, coloured per type.
+class _TypeChip extends StatelessWidget {
+  const _TypeChip(this.type);
+
+  final TransactionType type;
+
+  @override
+  Widget build(BuildContext context) {
+    final color = transactionTypeColor(type);
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+      decoration: BoxDecoration(
+        color: color.withValues(alpha: 0.12),
+        borderRadius: AppRadius.pill,
+        border: Border.all(color: color.withValues(alpha: 0.35)),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(_typeIcon(type), size: 14, color: color),
+          const SizedBox(width: 6),
+          Flexible(
+            child: Text(
+              type.labelFa,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: AppTypography.caption.copyWith(color: color, fontWeight: FontWeight.w700),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  static IconData _typeIcon(TransactionType type) => switch (type) {
+        TransactionType.receipt => Icons.check_circle_outline_rounded,
+        TransactionType.payment => Icons.payments_outlined,
+        TransactionType.buy => Icons.shopping_cart_outlined,
+        TransactionType.sell => Icons.swap_horiz_rounded,
+        TransactionType.openingCustomer => Icons.flag_outlined,
+        TransactionType.customerAdjustment => Icons.tune_rounded,
+        _ => Icons.circle_outlined,
+      };
+}
+
+/// Amount with its Persian currency name in the side's colour, or a muted dash.
 class _MoneyCell extends StatelessWidget {
   const _MoneyCell(this.money, {required this.session, required this.color, this.faded = false});
 
@@ -468,15 +554,19 @@ class _MoneyCell extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final m = money;
+    // No amount on this side: a plain dash, without a box.
     if (m == null) return Text('—', style: AppTypography.body.copyWith(color: AppColors.textMuted));
+    final currency = session.currency(m.code);
     return Opacity(
       opacity: faded ? 0.5 : 1,
-      child: Text(
-        MoneyFormat.withName(m.minor, session.currency(m.code), fallbackCode: m.code),
-        textDirection: TextDirection.ltr,
-        style: AppTypography.bodySemiBold.copyWith(
-          color: color,
-          fontFeatures: const [FontFeature.tabularFigures()],
+      child: _AmountPill(
+        color: color,
+        child: Text(
+          MoneyFormat.withName(m.minor, currency, fallbackCode: m.code),
+          style: AppTypography.bodySemiBold.copyWith(
+            color: color,
+            fontFeatures: const [FontFeature.tabularFigures()],
+          ),
         ),
       ),
     );
@@ -699,51 +789,60 @@ class _SignedAmountDialogState extends State<_SignedAmountDialog> {
         crossAxisAlignment: CrossAxisAlignment.stretch,
         mainAxisSize: MainAxisSize.min,
         children: [
-          DialogResponsiveRow(
-            children: [
-              CurrencyPicker(value: _currency, onChanged: (c) => setState(() => _currency = c)),
-              BusinessDateField(value: _date, onChanged: (d) => setState(() => _date = d)),
-            ],
-          ),
-          if (needsDrawer) ...[
-            const SizedBox(height: 14),
-            DrawerPicker(
-              value: _drawerId,
-              onChanged: (id) {
-                setState(() => _drawerId = id);
-                context.read<AppSettingsProvider>().setSelectedDrawerId(id);
-              },
+          DialogStepCard(
+            number: 1,
+            title: 'وضعیت حساب مشتری چیست؟',
+            child: GfChoiceChips<bool>(
+              expand: true,
+              value: _owedToCustomer,
+              onChanged: (v) => setState(() => _owedToCustomer = v),
+              options: const [
+                GfChoiceOption(true, 'ما به او بدهکاریم', icon: Icons.south_west),
+                GfChoiceOption(false, 'او به ما بدهکار است', icon: Icons.north_east),
+              ],
             ),
-          ],
-          const SizedBox(height: 14),
-          Text('جهت مانده', style: AppTypography.label),
-          const SizedBox(height: 6),
-          GfChoiceChips<bool>(
-            expand: true,
-            value: _owedToCustomer,
-            onChanged: (v) => setState(() => _owedToCustomer = v),
-            options: const [
-              GfChoiceOption(true, 'طلب مشتری (صرافی بدهکار)', icon: Icons.south_west),
-              GfChoiceOption(false, 'بدهی مشتری', icon: Icons.north_east),
-            ],
           ),
-          const SizedBox(height: 14),
-          AmountField(controller: _amount, label: 'مبلغ'),
-          const SizedBox(height: 14),
-          GfTextField(
-            label: widget.adjustment ? 'دلیل اصلاح' : 'شرح (اختیاری)',
-            required: widget.adjustment,
-            controller: _reason,
-            minLines: 2,
-            maxLines: 3,
+          const SizedBox(height: 12),
+          DialogStepCard(
+            number: 2,
+            title: 'ارز و مبلغ',
+            child: DialogResponsiveRow(
+              children: [
+                CurrencyPicker(value: _currency, onChanged: (c) => setState(() => _currency = c)),
+                AmountField(controller: _amount, label: 'مبلغ'),
+              ],
+            ),
           ),
-          const SizedBox(height: 14),
-          DialogInfoBanner(
-            message: widget.adjustment
-                ? 'اصلاح با سند حسابداری مجزا و دلیل ثبت می‌شود و در سوابق ممیزی باقی می‌ماند.'
-                : _owedToCustomer
-                    ? 'طلب مشتری یعنی این مبلغ، پول مشتری نزد صرافی در صندوق اصلی مشترک است: موجودی کل صندوق و طلب مشتری به همان میزان زیاد می‌شود و سرمایه اولیه صرافی تغییر نمی‌کند — پول مشتری هرگز سرمایه صرافی نیست، هرچند همه در یک صندوق مشترک نگهداری می‌شود. برای هر ارز فقط یک بار ثبت می‌شود (مگر پس از برگشت).'
-                    : 'بدهی مشتری یعنی این مبلغ قبلاً از صندوق اصلی مشترک به مشتری پرداخت یا قرض داده شده است: موجودی صندوق به همان میزان کم می‌شود و هنگام پرداخت مشتری، وجه دوباره به صندوق برمی‌گردد. مبلغ نمی‌تواند از موجودی فعلی صندوق اصلی مشترک بیشتر باشد (مثلاً اگر صندوق ۲۰٬۰۰۰ افغانی دارد، بدهی ۲۱٬۰۰۰ افغانی ثبت نمی‌شود)؛ در غیر این صورت ثبت رد و دلیل نمایش داده می‌شود. برای هر ارز فقط یک بار ثبت می‌شود (مگر پس از برگشت).',
+          const SizedBox(height: 12),
+          DialogStepCard(
+            number: 3,
+            title: widget.adjustment ? 'تاریخ و دلیل' : 'تاریخ و توضیح',
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                DialogResponsiveRow(
+                  children: [
+                    BusinessDateField(value: _date, onChanged: (d) => setState(() => _date = d)),
+                    if (needsDrawer)
+                      DrawerPicker(
+                        value: _drawerId,
+                        onChanged: (id) {
+                          setState(() => _drawerId = id);
+                          context.read<AppSettingsProvider>().setSelectedDrawerId(id);
+                        },
+                      ),
+                  ],
+                ),
+                const SizedBox(height: 12),
+                GfTextField(
+                  label: widget.adjustment ? 'دلیل اصلاح' : 'توضیح (اختیاری)',
+                  required: widget.adjustment,
+                  controller: _reason,
+                  minLines: 1,
+                  maxLines: 3,
+                ),
+              ],
+            ),
           ),
         ],
       ),

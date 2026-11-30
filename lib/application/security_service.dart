@@ -225,6 +225,34 @@ final class SecurityService {
   Future<void> logout(Actor actor) => AuditWriter.write(_db,
       actor: actor, action: 'user.logout', entityType: 'user', entityId: '${actor.userId}');
 
+  /// True when [email] is the username of an active staff (non-owner) user.
+  Future<bool> hasStaffAccount(String email) async {
+    final rows = await _db.query('users', columns: ['id'],
+        where: 'username = ? AND id != ? AND is_active = 1',
+        whereArgs: [email.trim(), ownerUserId], limit: 1);
+    return rows.isNotEmpty;
+  }
+
+  /// Called after Firebase accepted the email and password. Without
+  /// [verifiedStaffEmail] it opens the owner account; with it, the matching
+  /// staff user.
+  Future<Actor> loginFromFirebase({String? verifiedStaffEmail, String method = 'online'}) async {
+    final owner = verifiedStaffEmail == null;
+    final rows = await _db.query('users', columns: ['id'],
+        where: owner ? 'id = ? AND is_active = 1' : 'username = ? AND id != ? AND is_active = 1',
+        whereArgs: owner ? [ownerUserId] : [verifiedStaffEmail, ownerUserId], limit: 1);
+    if (rows.isEmpty) {
+      throw const AuthorizationError('auth.accountUnlinked',
+          'این ایمیل به هیچ کاربر فعال حدید متصل نیست.');
+    }
+    final id = rows.single['id'] as int;
+    final actor = await actorFor(id);
+    await AuditWriter.write(_db,
+        actor: actor, action: 'user.login', entityType: 'user', entityId: '$id',
+        after: {'method': method});
+    return actor;
+  }
+
   static Future<String> hashPassword(String secret, String salt, int iterations) =>
       Isolate.run(() => AppLockCrypto.hash(secret, salt, iterationCount: iterations));
 }

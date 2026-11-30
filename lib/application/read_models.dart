@@ -359,6 +359,8 @@ final class ReconciliationRecord {
     this.adjustmentTransactionId,
     this.notes,
     this.closedAt,
+    this.adjustmentTotalMinor = 0,
+    this.acknowledgedMinor = 0,
   });
 
   factory ReconciliationRecord.fromRow(Map<String, Object?> r) =>
@@ -381,6 +383,8 @@ final class ReconciliationRecord {
         closedAt: r['closed_at'] == null
             ? null
             : DateTime.parse(r['closed_at'] as String),
+        adjustmentTotalMinor: (r['adjustment_total_minor'] as int?) ?? 0,
+        acknowledgedMinor: (r['acknowledged_minor'] as int?) ?? 0,
       );
 
   final int id;
@@ -399,6 +403,18 @@ final class ReconciliationRecord {
   final int? adjustmentTransactionId;
   final String? notes;
   final DateTime? closedAt;
+
+  /// Net cash effect of every posted cash adjustment made for this count.
+  /// Unlike [differenceMinor] (which is measured against the expected balance
+  /// at the last count), this keeps earlier shortages and surpluses.
+  final int adjustmentTotalMinor;
+
+  /// The amount an authorized user has accepted for this day.
+  final int acknowledgedMinor;
+
+  /// Cash difference of this day that nobody has accepted yet. The day cannot
+  /// close while this is not zero.
+  int get openDifferenceMinor => adjustmentTotalMinor - acknowledgedMinor;
 }
 
 final class AuditEntry {

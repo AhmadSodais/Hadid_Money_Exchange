@@ -90,8 +90,23 @@ class _DashboardPageState extends State<DashboardPage> with RevisionReload {
                   ),
                 LayoutBuilder(builder: (context, constraints) {
                   final w = constraints.maxWidth;
-                  final cards = [
+                  // Only currencies with activity get a box. When none has any,
+                  // show AFN and USD so the page is never empty.
+                  final withData = [
                     for (final c in session.activeCurrencies)
+                      if ((_cash[c.code] ?? 0) != 0 ||
+                          (_customers[c.code]?.liabilities ?? 0) != 0 ||
+                          (_customers[c.code]?.receivables ?? 0) != 0)
+                        c,
+                  ];
+                  final shown = withData.isNotEmpty
+                      ? withData
+                      : [
+                          for (final code in const ['AFN', 'USD'])
+                            if (session.currency(code) case final c?) c,
+                        ];
+                  final cards = [
+                    for (final c in shown)
                       _CurrencyCard(
                         currency: c,
                         cash: _cash[c.code] ?? 0,
@@ -126,12 +141,6 @@ class _DashboardPageState extends State<DashboardPage> with RevisionReload {
                     ],
                   );
                 }),
-                const SizedBox(height: AppSpacing.sm),
-                Text(
-                  'موجودی کل صندوق: نقد همه صندوق‌ها با هم. '
-                  'سرمایه خود صرافی = موجودی کل صندوق - طلب مشتریان + بدهی مشتریان.',
-                  style: AppTypography.caption.copyWith(color: AppColors.textSecondary),
-                ),
                 const SizedBox(height: AppSpacing.md),
                 LayoutBuilder(builder: (context, constraints) {
                   final wide = constraints.maxWidth > 900;
@@ -149,13 +158,6 @@ class _DashboardPageState extends State<DashboardPage> with RevisionReload {
                     ],
                   );
                 }),
-                const SizedBox(height: AppSpacing.md),
-                Text(
-                  _lastBackup == null
-                      ? 'آخرین پشتیبان: —'
-                      : 'آخرین پشتیبان: ${DateFormatFa.dateTime(DateTime.parse(_lastBackup!))}',
-                  style: AppTypography.caption,
-                ),
               ],
             ),
     );

@@ -4,7 +4,7 @@ import 'package:provider/provider.dart';
 import '../../application/read_models.dart';
 import '../../application/reconciliation_service.dart';
 import '../../core/theme/app_colors.dart';
-import '../../core/theme/app_typography.dart';
+import '../../core/utils/formatters.dart';
 import '../../core/widgets/widgets.dart';
 import '../../domain/money/currency.dart';
 import '../../domain/shared/business_date.dart';
@@ -17,7 +17,8 @@ import 'exchange_ui.dart';
 /// can be entered later; the expected balance is always computed from the
 /// transactions of that exact day, never from today's figures.
 ///
-/// A count never changes the ledger. Returns the saved record, or null.
+/// Saving the count sets the drawer cash to the physical amount. Returns the
+/// saved record, or null.
 class DailyBalanceDialog extends StatefulWidget {
   const DailyBalanceDialog({
     super.key,
@@ -57,8 +58,6 @@ class _DailyBalanceDialogState extends State<DailyBalanceDialog> {
   ReconciliationSnapshot? _snapshot;
   ReconciliationRecord? _existing;
 
-  /// The existing count has a posted adjustment, so it cannot be replaced.
-  bool _adjusted = false;
   bool _loading = false;
   bool _saving = false;
   int _loadSeq = 0;
@@ -94,20 +93,20 @@ class _DailyBalanceDialogState extends State<DailyBalanceDialog> {
     final services = context.read<AppSession>().services;
     final snap = await services.reconciliation.compute(widget.drawerId, c.code, _date);
     final rec = await services.reconciliation.active(widget.drawerId, c.code, _date);
-    var adjusted = false;
-    if (rec?.adjustmentTransactionId != null) {
-      final adj = await services.posting.transactionById(rec!.adjustmentTransactionId!);
-      adjusted = adj?.status == TransactionStatus.posted;
-    }
     if (!mounted || seq != _loadSeq) return;
     setState(() {
       _snapshot = snap;
       _existing = rec;
-      _adjusted = adjusted;
       _loading = false;
-      _counted.text = rec == null ? '' : MoneyFormat.editable(rec.countedMinor, c);
+      _counted.text = rec == null ? '' : _groupedAmount(rec.countedMinor, c);
       _notes.text = rec?.notes ?? '';
     });
+  }
+
+  /// `90000` → `90,000`, keeping a real fraction such as `90,000.5`.
+  String _groupedAmount(int minor, Currency currency) {
+    final plain = MoneyFormat.editable(minor, currency);
+    return ThousandsSeparatorInputFormatter.formatPlain(plain) ?? plain;
   }
 
   int? get _typedMinor {
@@ -124,9 +123,6 @@ class _DailyBalanceDialogState extends State<DailyBalanceDialog> {
     final rec = _existing;
     if (rec?.status == 'closed') {
       return 'بیلانس ${_currency!.nameFa} در این روز بسته شده است؛ برای تغییر، ابتدا روز را از جدول بازگشایی کنید.';
-    }
-    if (_adjusted) {
-      return 'برای این شمارش اصلاح صندوق ثبت شده است؛ برای شمارش مجدد ابتدا سند اصلاح را از روزنامچه حذف کنید.';
     }
     return null;
   }
@@ -153,7 +149,7 @@ class _DailyBalanceDialogState extends State<DailyBalanceDialog> {
         notes: _notes.text,
         actor: s.actor,
       ),
-      success: 'بیلانس ${_currency!.nameFa} برای ${DateFormatFa.business(_date)} ثبت شد.',
+      success: 'موجودی ${_currency!.nameFa} با مبلغ شمارش‌شده تنظیم شد.',
     );
     if (!mounted) return;
     setState(() => _saving = false);
@@ -165,30 +161,23 @@ class _DailyBalanceDialogState extends State<DailyBalanceDialog> {
     if (snap == null) return const SizedBox.shrink();
     final typed = _typedMinor;
     final diff = typed == null ? null : typed - snap.expectedMinor;
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        DialogResponsiveRow(children: [
-          DialogMetricBox(
-            icon: Icons.menu_book_outlined,
-            title: 'مانده مورد انتظار (از معاملات)',
-            value: MoneyFormat.withName(snap.expectedMinor, c),
-            hint: 'اول روز ${MoneyFormat.amount(snap.openingMinor, c)}  ·  '
-                '+${MoneyFormat.amount(snap.inflowMinor, c)}  ·  -${MoneyFormat.amount(snap.outflowMinor, c)}',
-          ),
-          DialogMetricBox(
-            icon: Icons.difference_outlined,
-            title: 'اختلاف (شمارش - مورد انتظار)',
-            value: diff == null ? '—' : MoneyFormat.withName(diff, c),
-            valueColor: diff == null || diff == 0 ? null : (diff > 0 ? AppColors.success : AppColors.error),
-            hint: diff == null
-                ? 'پس از وارد کردن مبلغ محاسبه می‌شود'
-                : (diff == 0 ? 'بدون اختلاف' : (diff > 0 ? 'اضافه صندوق' : 'کسری صندوق')),
-          ),
-        ]),
-      ],
-    );
+    final status = diff == null
+        ? null
+        : (diff == 0 ? 'برابر' : (diff > 0 ? 'اضافه' : 'کسری'));
+    return DialogResponsiveRow(stretch: true, children: [
+      DialogMetricBox(
+        icon: Icons.menu_book_outlined,
+        title: 'مانده مورد انتظار',
+        value: MoneyFormat.withName(snap.expectedMinor, c),
+      ),
+      DialogMetricBox(
+        icon: Icons.difference_outlined,
+        title: 'اختلاف',
+        value: diff == null ? '—' : MoneyFormat.withName(diff, c),
+        valueColor: diff == null || diff == 0 ? null : (diff > 0 ? AppColors.success : AppColors.error),
+        hint: status,
+      ),
+    ]);
   }
 
   @override
@@ -196,15 +185,13 @@ class _DailyBalanceDialogState extends State<DailyBalanceDialog> {
     final c = _currency;
     final blocker = _blocker;
     final rec = _existing;
-    final pastDay = _date.isBefore(BusinessDate.today());
     return GfDialogShell(
       icon: Icons.account_balance_wallet_outlined,
       iconColor: AppColors.primary,
-      title: c == null ? 'ثبت بیلانس' : 'ثبت بیلانس ${c.nameFa} (${c.code})',
-      subtitle: 'شمارش فزیکی نقد یک ارز برای یک روز',
+      title: c == null ? 'ثبت بیلانس' : 'ثبت بیلانس ${c.nameFa}',
       cancelLabel: 'انصراف',
       onCancel: () => Navigator.of(context).pop(),
-      primaryLabel: rec == null ? 'ثبت بیلانس' : 'ذخیره شمارش جدید',
+      primaryLabel: rec == null ? 'ثبت بیلانس' : 'ذخیره شمارش',
       primaryIcon: Icons.save_outlined,
       onPrimary: blocker == null && !_loading ? _save : null,
       saving: _saving,
@@ -214,14 +201,6 @@ class _DailyBalanceDialogState extends State<DailyBalanceDialog> {
         mainAxisSize: MainAxisSize.min,
         children: [
           DialogResponsiveRow(children: [
-            BusinessDateField(
-              label: 'تاریخ بیلانس',
-              value: _date,
-              onChanged: (d) {
-                _date = d;
-                _load();
-              },
-            ),
             CurrencyPicker(
               value: c,
               onChanged: (v) {
@@ -229,42 +208,39 @@ class _DailyBalanceDialogState extends State<DailyBalanceDialog> {
                 _load();
               },
             ),
+            BusinessDateField(
+              label: 'تاریخ',
+              value: _date,
+              onChanged: (d) {
+                _date = d;
+                _load();
+              },
+            ),
           ]),
           const SizedBox(height: 14),
           AmountField(
             controller: _counted,
-            label: c == null ? 'مبلغ شمارش‌شده' : 'مبلغ شمارش‌شده ${c.nameFa} در صندوق',
+            label: 'مبلغ شمارش‌شده',
             enabled: blocker == null,
+            numberMode: true,
             onChanged: (_) => setState(() {}),
           ),
-          const SizedBox(height: 14),
-          if (c != null && !_future) _preview(c),
+          if (c != null && !_future) ...[
+            const SizedBox(height: 14),
+            _preview(c),
+          ],
           const SizedBox(height: 14),
           GfTextField(
-            label: 'یادداشت (اختیاری)',
+            label: 'یادداشت',
             controller: _notes,
             enabled: blocker == null,
             minLines: 1,
             maxLines: 2,
           ),
-          const SizedBox(height: 14),
-          if (blocker != null)
-            InfoBanner(blocker, tone: BannerTone.error)
-          else if (rec != null)
-            InfoBanner(
-              'برای این روز قبلاً ${MoneyFormat.withName(rec.countedMinor, c)} ثبت شده است؛ '
-              'با ذخیره، شمارش جدید جایگزین آن می‌شود.',
-              tone: BannerTone.warning,
-            )
-          else if (pastDay)
-            const InfoBanner(
-              'ثبت بیلانس برای روز گذشته: مانده مورد انتظار فقط از معاملات تا پایان همان روز محاسبه می‌شود.',
-            ),
-          const SizedBox(height: 6),
-          Text(
-            'ثبت بیلانس موجودی دفتر را تغییر نمی‌دهد؛ اختلاف فقط با «اصلاح اختلاف» در جدول بیلانس اصلاح می‌شود.',
-            style: AppTypography.caption.copyWith(color: AppColors.textMuted),
-          ),
+          if (blocker != null) ...[
+            const SizedBox(height: 14),
+            InfoBanner(blocker, tone: BannerTone.error),
+          ],
         ],
       ),
     );

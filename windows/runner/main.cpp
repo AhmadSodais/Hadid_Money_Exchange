@@ -18,6 +18,11 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
   ::CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
 
   flutter::DartProject project(L"data");
+  // On hybrid-graphics laptops the discrete GPU is powered down on standby
+  // and power-source changes, which loses the EGL context for good
+  // ("EGL Error: Context Lost"). The integrated GPU drives the display and
+  // stays up, so render there.
+  project.set_gpu_preference(flutter::GpuPreference::LowPowerPreference);
 
   std::vector<std::string> command_line_arguments =
       GetCommandLineArguments();

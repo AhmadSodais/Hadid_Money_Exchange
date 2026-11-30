@@ -20,7 +20,8 @@ void main() {
   testWidgets('update card shows current version and the manual check button', (tester) async {
     await tester.pumpWidget(_host());
 
-    expect(find.text('به‌روزرسانی برنامه'), findsOneWidget);
+    // The section title lives in the Settings page that hosts the card.
+    expect(find.text('نسخه فعلی'), findsOneWidget);
     expect(find.text('بررسی به‌روزرسانی'), findsOneWidget);
     expect(
       find.text('${AppConstants.appVersion}+${AppConstants.appBuildNumber}'),

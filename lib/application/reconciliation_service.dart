@@ -37,14 +37,29 @@ final class ReconciliationSnapshot {
 /// Daily cash reconciliation (اخذ بیلانس روزانه).
 ///
 /// * Expected closing = opening + net posted cash movements of the day.
-/// * Difference = physical count − expected. The count never overwrites the
-///   ledger; a discrepancy is kept as an explicit result and can be corrected
-///   only by an authorized cash-adjustment transaction.
+/// * Difference = physical count − expected. The counted cash is what is
+///   actually in the drawer, so a non-zero difference posts a cash adjustment
+///   on that day and the drawer balance becomes the counted amount.
+/// * Every posted adjustment of a day stays on the record. A recount never
+///   erases an earlier shortage or surplus: the day's open difference is the
+///   sum of its adjustments minus what an authorized user has acknowledged.
+/// * A day cannot close while its open difference is not zero, so a
+///   shortage or surplus must be explicitly accepted with a reason by a
+///   person who can count the drawer first.
 /// * Closing a day locks postings to that drawer/currency on or before the
 ///   date (setting `posting.lock_reconciled_days`). Reopening requires the
 ///   `reconciliation.reopen` permission and a reason.
 final class ReconciliationService {
   ReconciliationService(this._db, this._posting, this._events);
+
+  /// Record columns plus the net cash effect of the day's posted adjustments.
+  /// Adjustments carry the key `REC-<recordId>-n`; reversed ones are excluded.
+  static const _recordColumns = [
+    '*',
+    "(SELECT COALESCE(SUM(t.signed_amount_minor), 0) FROM transactions t "
+        "WHERE t.status = 'posted' AND t.idempotency_key LIKE "
+        "'REC-' || reconciliation_records.id || '-%') AS adjustment_total_minor",
+  ];
 
   final Database _db;
   final PostingService _posting;
@@ -74,6 +89,7 @@ final class ReconciliationService {
 
   Future<ReconciliationRecord?> active(int drawerId, String currency, BusinessDate date) async {
     final rows = await _db.query('reconciliation_records',
+        columns: _recordColumns,
         where: "drawer_id = ? AND currency_code = ? AND business_date = ? AND status <> 'void'",
         whereArgs: [drawerId, currency, date.iso]);
     return rows.isEmpty ? null : ReconciliationRecord.fromRow(rows.first);
@@ -128,15 +144,6 @@ final class ReconciliationService {
           throw const BusinessRuleError('reconciliation.closed',
               'بیلانس این روز بسته شده است؛ برای شمارش مجدد ابتدا آن را باز کنید.');
         }
-        final adjustmentId = row['adjustment_transaction_id'] as int?;
-        if (adjustmentId != null) {
-          final adj = await txn.query('transactions',
-              columns: ['status'], where: 'id = ?', whereArgs: [adjustmentId]);
-          if (adj.first['status'] == 'posted') {
-            throw const BusinessRuleError('reconciliation.adjusted',
-                'برای این روز اصلاح صندوق ثبت شده است؛ برای شمارش مجدد ابتدا اصلاح را برگشت کنید.');
-          }
-        }
         await txn.update(
             'reconciliation_records', {...values, 'adjustment_transaction_id': null},
             where: 'id = ?', whereArgs: [id]);
@@ -154,8 +161,43 @@ final class ReconciliationService {
           });
       return id;
     });
+    final saved = (await byId(id))!;
+    if (saved.differenceMinor == 0) {
+      _events.notify(LedgerChange.reconciliation);
+      return saved;
+    }
+    return _alignCashToCount(saved, actor, notes);
+  }
+
+  /// Posts the count's difference so drawer cash equals the physical count.
+  /// A later recount posts only the further gap, because the previous
+  /// adjustment is already inside the expected balance.
+  Future<ReconciliationRecord> _alignCashToCount(
+    ReconciliationRecord rec,
+    Actor actor,
+    String? notes,
+  ) async {
+    final reason = (notes?.trim().isNotEmpty ?? false) ? notes!.trim() : 'شمارش فیزیکی صندوق';
+    final keyPrefix = Ids.reconciliationKeyPrefix(rec.id);
+    final prior = await _db.rawQuery(
+        'SELECT COUNT(*) AS n FROM transactions WHERE idempotency_key LIKE ?',
+        ['$keyPrefix%']);
+    final tx = await _posting.post(
+      CashAdjustmentCommand(
+        idempotencyKey: '$keyPrefix${prior.first['n']}',
+        effectiveDate: rec.businessDate,
+        drawerId: rec.drawerId,
+        currency: rec.currency,
+        signedMinor: rec.differenceMinor,
+        reason: reason,
+        description: 'اصلاح موجودی بر اساس شمارش ${rec.businessDate.iso}',
+      ),
+      actor,
+    );
+    await _db.update('reconciliation_records', {'adjustment_transaction_id': tx.id},
+        where: 'id = ?', whereArgs: [rec.id]);
     _events.notify(LedgerChange.reconciliation);
-    return (await byId(id))!;
+    return (await byId(rec.id))!;
   }
 
   /// Posts an authorized cash adjustment equal to the recorded difference,
@@ -167,7 +209,8 @@ final class ReconciliationService {
       throw const BusinessRuleError('reconciliation.notOpen', 'فقط روزهای باز قابل اصلاح هستند.');
     }
     if (rec.adjustmentTransactionId != null) {
-      throw const BusinessRuleError('reconciliation.adjusted', 'اصلاح قبلاً ثبت شده است.');
+      final adj = await _posting.transactionById(rec.adjustmentTransactionId!);
+      if (adj?.status == TransactionStatus.posted) return rec;
     }
     if (rec.differenceMinor == 0) {
       throw const BusinessRuleError('reconciliation.noDifference', 'اختلافی برای اصلاح وجود ندارد.');
@@ -212,11 +255,57 @@ final class ReconciliationService {
     return (await byId(recordId))!;
   }
 
-  /// Closes the day. Fails if the ledger changed after the count.
+  /// Accepts the cash difference posted for an open day, with a reason. The
+  /// day can then close. The acknowledged amount is fixed at the current total,
+  /// so any later change (for example after a recount) needs acknowledging again.
+  Future<ReconciliationRecord> acknowledgeDifference(int recordId, String reason, Actor actor) async {
+    _require(actor, Permissions.reconciliationPerform);
+    if (reason.trim().isEmpty) {
+      throw const ValidationError('reason.required', 'ذکر دلیل تأیید اختلاف الزامی است.',
+          field: 'reason');
+    }
+    await _db.transaction((txn) async {
+      final rows = await txn.query('reconciliation_records',
+          columns: _recordColumns, where: 'id = ?', whereArgs: [recordId]);
+      if (rows.isEmpty) throw const NotFoundError('reconciliation.notFound', 'رکورد پیدا نشد.');
+      final rec = ReconciliationRecord.fromRow(rows.first);
+      if (rec.status != 'open') {
+        throw const BusinessRuleError('reconciliation.notOpen', 'این روز باز نیست.');
+      }
+      if (rec.openDifferenceMinor == 0) {
+        throw const BusinessRuleError('reconciliation.noDifference', 'اختلافی برای تأیید وجود ندارد.');
+      }
+      await txn.update(
+        'reconciliation_records',
+        {
+          'acknowledged_minor': rec.adjustmentTotalMinor,
+          'acknowledged_by': actor.userId,
+          'acknowledged_at': DateTime.now().toUtc().toIso8601String(),
+          'acknowledgement_reason': reason.trim(),
+        },
+        where: 'id = ?',
+        whereArgs: [recordId],
+      );
+      await AuditWriter.write(txn,
+          actor: actor,
+          action: 'reconciliation.acknowledge',
+          entityType: 'reconciliation',
+          entityId: '$recordId',
+          reason: reason.trim(),
+          before: {'acknowledged': rec.acknowledgedMinor},
+          after: {'acknowledged': rec.adjustmentTotalMinor});
+    });
+    _events.notify(LedgerChange.reconciliation);
+    return (await byId(recordId))!;
+  }
+
+  /// Closes the day. Fails if the ledger changed after the count, or if the
+  /// day's cash difference has not been acknowledged.
   Future<ReconciliationRecord> close(int recordId, Actor actor) async {
     _require(actor, Permissions.reconciliationPerform);
     await _db.transaction((txn) async {
-      final rows = await txn.query('reconciliation_records', where: 'id = ?', whereArgs: [recordId]);
+      final rows = await txn.query('reconciliation_records',
+          columns: _recordColumns, where: 'id = ?', whereArgs: [recordId]);
       if (rows.isEmpty) throw const NotFoundError('reconciliation.notFound', 'رکورد پیدا نشد.');
       final rec = ReconciliationRecord.fromRow(rows.first);
       if (rec.status != 'open') {
@@ -234,6 +323,11 @@ final class ReconciliationService {
       if (current.expectedMinor != rec.expectedMinor + adjustment) {
         throw const BusinessRuleError('reconciliation.stale',
             'پس از شمارش، معاملات این روز تغییر کرده است؛ ابتدا دوباره شمارش کنید.');
+      }
+      if (rec.openDifferenceMinor != 0) {
+        throw BusinessRuleError('reconciliation.unacknowledged',
+            'اختلاف ${rec.openDifferenceMinor > 0 ? 'اضافه' : 'کسری'} این روز هنوز تأیید نشده است؛ '
+            'ابتدا علت آن ثبت و تأیید شود.');
       }
       await txn.update('reconciliation_records', {
         'status': 'closed',
@@ -279,13 +373,31 @@ final class ReconciliationService {
   }
 
   /// Removes a mistaken count of an open day (status `void`; the row is kept
-  /// for the audit trail). Not allowed after the day is closed or while a
-  /// posted adjustment depends on the count.
+  /// for the audit trail). Cash adjustments posted for that count are reversed
+  /// on the same day, so the drawer returns to its pre-count balance.
   Future<void> voidCount(int recordId, String reason, Actor actor) async {
     _require(actor, Permissions.reconciliationPerform);
     if (reason.trim().isEmpty) {
       throw const ValidationError('reason.required', 'ذکر دلیل حذف شمارش الزامی است.',
           field: 'reason');
+    }
+    final existing = await byId(recordId);
+    if (existing == null) throw const NotFoundError('reconciliation.notFound', 'رکورد پیدا نشد.');
+    if (existing.status == 'closed') {
+      throw const BusinessRuleError('reconciliation.closed',
+          'بیلانس این روز بسته شده است؛ برای حذف شمارش ابتدا آن را باز کنید.');
+    }
+    if (existing.status == 'void') return;
+    final adjustments = await _db.rawQuery(
+        "SELECT id FROM transactions WHERE idempotency_key LIKE ? AND status = 'posted' ORDER BY id DESC",
+        ['${Ids.reconciliationKeyPrefix(recordId)}%']);
+    for (final row in adjustments) {
+      await _posting.delete(
+        transactionId: row['id'] as int,
+        reason: reason.trim(),
+        actor: actor,
+        idempotencyKey: 'REC-VOID-$recordId-${row['id']}',
+      );
     }
     await _db.transaction((txn) async {
       final rows = await txn.query('reconciliation_records', where: 'id = ?', whereArgs: [recordId]);
@@ -296,16 +408,7 @@ final class ReconciliationService {
             'بیلانس این روز بسته شده است؛ برای حذف شمارش ابتدا آن را باز کنید.');
       }
       if (rec.status == 'void') return;
-      final adjustmentId = rec.adjustmentTransactionId;
-      if (adjustmentId != null) {
-        final adj = await txn.query('transactions',
-            columns: ['status'], where: 'id = ?', whereArgs: [adjustmentId]);
-        if (adj.isNotEmpty && adj.first['status'] == 'posted') {
-          throw const BusinessRuleError('reconciliation.adjusted',
-              'برای این شمارش اصلاح صندوق ثبت شده است؛ ابتدا سند اصلاح را از روزنامچه حذف کنید.');
-        }
-      }
-      await txn.update('reconciliation_records', {'status': 'void'},
+      await txn.update('reconciliation_records', {'status': 'void', 'adjustment_transaction_id': null},
           where: 'id = ?', whereArgs: [recordId]);
       await AuditWriter.write(txn,
           actor: actor,
@@ -360,7 +463,8 @@ final class ReconciliationService {
   }
 
   Future<ReconciliationRecord?> byId(int id) async {
-    final rows = await _db.query('reconciliation_records', where: 'id = ?', whereArgs: [id]);
+    final rows = await _db.query('reconciliation_records',
+        columns: _recordColumns, where: 'id = ?', whereArgs: [id]);
     return rows.isEmpty ? null : ReconciliationRecord.fromRow(rows.first);
   }
 
@@ -391,6 +495,7 @@ final class ReconciliationService {
     }
     if (!includeVoid) where.add("status <> 'void'");
     final rows = await _db.query('reconciliation_records',
+        columns: _recordColumns,
         where: where.isEmpty ? null : where.join(' AND '),
         whereArgs: args,
         orderBy: 'business_date DESC, currency_code');

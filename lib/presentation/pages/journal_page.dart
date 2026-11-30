@@ -221,7 +221,6 @@ class _JournalPageState extends State<JournalPage> with RevisionReload {
     final s = context.watch<AppSession>();
     return PageScaffold(
       title: 'روزنامچه معاملات',
-      subtitle: 'همه معاملات؛ ویرایش و حذف از منوی هر ردیف — موجودی‌ها خودکار اصلاح و سابقه حفظ می‌شود',
       searchController: _search,
       searchHint: 'شماره سند، شرح یا نام مشتری',
       onSearch: (_) => _refilter(),
