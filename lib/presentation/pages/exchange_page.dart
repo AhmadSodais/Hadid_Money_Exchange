@@ -5,7 +5,6 @@ import '../../application/posting_service.dart';
 import '../../application/rate_service.dart';
 import '../../application/read_models.dart';
 import '../../core/theme/app_colors.dart';
-import '../../core/theme/app_radius.dart';
 import '../../core/theme/app_spacing.dart';
 import '../../core/theme/app_typography.dart';
 import '../../core/utils/formatters.dart';
@@ -40,6 +39,7 @@ typedef _Preview = ({int? quoteMinor, String? error, int? baseMinor, Decimal? ra
 class _ExchangePageState extends State<ExchangePage> with RevisionReload {
   final _amount = TextEditingController();
   final _rate = TextEditingController();
+  final _quoteAmount = TextEditingController();
   final _fee = TextEditingController();
   final _description = TextEditingController();
 
@@ -55,6 +55,10 @@ class _ExchangePageState extends State<ExchangePage> with RevisionReload {
   Settlement _feeSettlement = Settlement.cash;
   BusinessDate _date = BusinessDate.today();
   bool _rateEdited = false;
+
+  /// True while the user is typing the quote amount; rate is derived from it
+  /// and the quote field is left alone so typing is not overwritten.
+  bool _quoteEdited = false;
   bool _saving = false;
   String _key = PostingService.newIdempotencyKey();
   BoardRate? _board;
@@ -100,9 +104,39 @@ class _ExchangePageState extends State<ExchangePage> with RevisionReload {
   void dispose() {
     _amount.dispose();
     _rate.dispose();
+    _quoteAmount.dispose();
     _fee.dispose();
     _description.dispose();
     super.dispose();
+  }
+
+  /// Fills the quote amount from `مبلغ × نرخ`. Skipped while the user is
+  /// editing the quote field itself.
+  void _syncQuoteFromRate() {
+    if (_quoteEdited) return;
+    final p = _preview();
+    final quote = _quote;
+    _quoteAmount.text =
+        p.quoteMinor == null || quote == null ? '' : MoneyFormat.amount(p.quoteMinor!, quote);
+  }
+
+  /// Derives the rate from `مبلغ مقابل ÷ مبلغ` so the typed total sticks.
+  void _syncRateFromQuote() {
+    final base = _base, quote = _quote;
+    if (base == null || quote == null) return;
+    final baseMinor = MoneyFormat.tryParse(_amount.text, base);
+    final quoteMinor = MoneyFormat.tryParse(_quoteAmount.text, quote);
+    if (baseMinor == null || baseMinor <= 0 || quoteMinor == null || quoteMinor <= 0) return;
+    try {
+      final rate = quote
+          .toDecimal(quoteMinor)
+          .divide(base.toDecimal(baseMinor), base.rateScale, RoundingMode.halfUp);
+      if (!rate.isPositive) return;
+      _rate.text = rate.toCanonical();
+      _rateEdited = true;
+    } on DomainError {
+      // Leave the current rate; preview will show the validation message.
+    }
   }
 
   @override
@@ -138,14 +172,20 @@ class _ExchangePageState extends State<ExchangePage> with RevisionReload {
     if (!mounted) return;
     setState(() {
       _board = board;
-      if (!_rateEdited) _rate.text = _boardRate?.toCanonical() ?? '';
+      if (!_rateEdited) {
+        _rate.text = _boardRate?.toCanonical() ?? '';
+        _quoteEdited = false;
+        _syncQuoteFromRate();
+      }
     });
   }
 
   void _useBoardRate() {
     setState(() {
       _rateEdited = false;
+      _quoteEdited = false;
       _rate.text = _boardRate?.toCanonical() ?? '';
+      _syncQuoteFromRate();
     });
   }
 
@@ -155,6 +195,8 @@ class _ExchangePageState extends State<ExchangePage> with RevisionReload {
       _base = _quote;
       _quote = base;
       _rateEdited = false;
+      _quoteEdited = false;
+      _quoteAmount.clear();
     });
     _loadBoardRate();
   }
@@ -267,6 +309,8 @@ class _ExchangePageState extends State<ExchangePage> with RevisionReload {
         _last = posted;
         _key = PostingService.newIdempotencyKey();
         _amount.clear();
+        _quoteAmount.clear();
+        _quoteEdited = false;
         _fee.clear();
         _description.clear();
       }
@@ -400,7 +444,7 @@ class _ExchangePageState extends State<ExchangePage> with RevisionReload {
 
   /// [extra] is the spare page height below the form; the description field
   /// grows into it so the card reaches the bottom of the page.
-  Widget _amountSection(SettingsMetrics m, _Preview p, bool buy, double extra) {
+  Widget _amountSection(SettingsMetrics m, bool buy, double extra) {
     final base = _base, quote = _quote;
     final board = _boardRate;
 
@@ -411,6 +455,8 @@ class _ExchangePageState extends State<ExchangePage> with RevisionReload {
         setState(() {
           _base = c;
           _rateEdited = false;
+          _quoteEdited = false;
+          _quoteAmount.clear();
         });
         _loadBoardRate();
       },
@@ -422,6 +468,8 @@ class _ExchangePageState extends State<ExchangePage> with RevisionReload {
         setState(() {
           _quote = c;
           _rateEdited = false;
+          _quoteEdited = false;
+          _quoteAmount.clear();
         });
         _loadBoardRate();
       },
@@ -429,7 +477,10 @@ class _ExchangePageState extends State<ExchangePage> with RevisionReload {
     final amount = AmountField(
       controller: _amount,
       label: 'مبلغ ${base?.nameFa ?? ''}',
-      onChanged: (_) => setState(() {}),
+      onChanged: (_) => setState(() {
+        _quoteEdited = false;
+        _syncQuoteFromRate();
+      }),
     );
     final rate = GfTextField(
       label: 'نرخ',
@@ -439,11 +490,20 @@ class _ExchangePageState extends State<ExchangePage> with RevisionReload {
       textAlign: TextAlign.end,
       keyboardType: const TextInputType.numberWithOptions(decimal: true),
       inputFormatters: const [ThousandsSeparatorInputFormatter()],
-      onChanged: (_) => setState(() => _rateEdited = true),
+      onChanged: (_) => setState(() {
+        _rateEdited = true;
+        _quoteEdited = false;
+        _syncQuoteFromRate();
+      }),
     );
-    final result = _ResultField(
-      label: 'مبلغ ${quote?.nameFa ?? 'مقابل'} (محاسبه خودکار)',
-      value: p.quoteMinor == null ? null : MoneyFormat.amount(p.quoteMinor!, quote),
+    final result = AmountField(
+      controller: _quoteAmount,
+      label: 'مبلغ ${quote?.nameFa ?? 'مقابل'}',
+      hint: 'مبلغ × نرخ — قابل ویرایش',
+      onChanged: (_) => setState(() {
+        _quoteEdited = true;
+        _syncRateFromQuote();
+      }),
     );
     final swap = GfIconButton(
       icon: Icons.swap_horiz_rounded,
@@ -483,7 +543,7 @@ class _ExchangePageState extends State<ExchangePage> with RevisionReload {
     return WorkbenchSection(
       step: 2,
       title: 'مبلغ و نرخ',
-      subtitle: 'مبلغ مقابل = مبلغ × نرخ؛ نرخ تابلو خودکار پر می‌شود و قابل تغییر است.',
+      subtitle: 'مبلغ مقابل = مبلغ × نرخ. با تغییر مبلغ مقابل، نرخ خودکار تنظیم می‌شود.',
       padding: m.cardPadding,
       child: LayoutBuilder(
         builder: (context, constraints) {
@@ -720,6 +780,7 @@ class _ExchangePageState extends State<ExchangePage> with RevisionReload {
               setState(() {
                 _direction = v;
                 _rateEdited = false;
+                _quoteEdited = false;
               });
               _loadBoardRate();
             },
@@ -742,59 +803,12 @@ class _ExchangePageState extends State<ExchangePage> with RevisionReload {
           ),
           _partySection(m, s),
         ],
-        last: (m, extra) => _amountSection(m, p, buy, extra),
+        last: (m, extra) => _amountSection(m, buy, extra),
         side: (m, h) => [
           _summary(s, p, buy, h),
           if (_last != null) _lastCard(s, m),
         ],
       ),
-    );
-  }
-}
-
-/// Read-only field showing a computed amount, styled like an input.
-class _ResultField extends StatelessWidget {
-  const _ResultField({required this.label, required this.value});
-
-  final String label;
-  final String? value;
-
-  @override
-  Widget build(BuildContext context) {
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        Text(label, style: AppTypography.label, maxLines: 1, overflow: TextOverflow.ellipsis),
-        const SizedBox(height: AppSpacing.xs),
-        Container(
-          height: AppSpacing.controlHeightOf(context),
-          padding: const EdgeInsets.symmetric(horizontal: 12),
-          decoration: BoxDecoration(
-            color: AppColors.primarySoft,
-            borderRadius: AppRadius.input,
-            border: Border.all(color: AppColors.primary.withValues(alpha: 0.35)),
-          ),
-          child: Row(
-            children: [
-              Icon(Icons.calculate_outlined, size: 18, color: AppColors.primary),
-              const SizedBox(width: 8),
-              Expanded(
-                child: Text(
-                  value ?? '—',
-                  textDirection: TextDirection.ltr,
-                  textAlign: TextAlign.end,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: AppTypography.bodySemiBold.copyWith(
-                    color: value == null ? AppColors.textMuted : AppColors.primary,
-                  ),
-                ),
-              ),
-            ],
-          ),
-        ),
-      ],
     );
   }
 }

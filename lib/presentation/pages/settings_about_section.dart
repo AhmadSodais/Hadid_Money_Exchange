@@ -3,7 +3,7 @@ part of 'settings_page.dart';
 String _aboutText(String key) => 'settings.aboutCompany.$key'.tr();
 
 abstract final class _HadidBrand {
-  static const logoAsset = 'assets/images/hadid_logo.jpg';
+  static const logoAsset = 'assets/images/hadid_logo.png';
   static const phones = ['0792348941', '0770745869'];
 
   static const navy = Color(0xFF0B2A3F);

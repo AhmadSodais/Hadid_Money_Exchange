@@ -1,7 +1,9 @@
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
+import '../../core/security/app_offline_mode.dart';
 import '../../core/widgets/gf_confirm_dialog.dart';
+import '../../core/widgets/gf_toast.dart';
 
 /// Ends the current login and shows the login page again. Provided above
 /// the app by the root widget.
@@ -22,6 +24,10 @@ enum SessionAction {
 }
 
 Future<void> runSessionAction(BuildContext context, SessionAction action) async {
+  if (AppOfflineMode.enabled) {
+    GfToast.info(context, 'برنامه فعلاً فقط به‌صورت آفلاین کار می‌کند؛ خروج از حساب غیرفعال است.');
+    return;
+  }
   final signOut = context.read<SignOut>();
   if (action == SessionAction.logout) {
     final confirmed = await GfConfirmDialog.show(

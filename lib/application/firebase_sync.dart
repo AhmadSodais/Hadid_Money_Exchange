@@ -66,10 +66,23 @@ final class FirebaseSync extends ChangeNotifier {
     this._app,
     this._prefs, {
     FirebaseRemote Function(FirebaseConfig)? remoteFactory,
+    this.offlineOnly = false,
   }) : _remoteFactory = remoteFactory ?? FirebaseRest.new {
+    if (offlineOnly) {
+      // Local-only installs never open a cloud session or schedule uploads.
+      enabled = false;
+      _remote = null;
+      return;
+    }
     final stored = _prefs.getStringList('firebase.config');
-    if (stored != null && stored.length >= 3) {
-      _remote = _remoteFactory(FirebaseConfig(stored[0], stored[1], stored[2]));
+    if (stored != null && stored.length >= 2) {
+      // Current: [origin, apiKey]. Legacy: [origin, root, apiKey].
+      final apiKey = stored.length >= 3 ? stored[2] : stored[1];
+      try {
+        _remote = _remoteFactory(FirebaseConfig(stored[0], apiKey));
+      } on FormatException {
+        _remote = _builtInRemote();
+      }
     } else {
       _remote = _builtInRemote();
     }
@@ -83,9 +96,13 @@ final class FirebaseSync extends ChangeNotifier {
   final AppServices _app;
   final SharedPreferences _prefs;
   final FirebaseRemote Function(FirebaseConfig) _remoteFactory;
-  late final StreamSubscription<LedgerChange> _events;
-  late final Timer _poll;
-  late final AppLifecycleListener _lifecycle;
+
+  /// When true, cloud sign-in and sync are permanently off for this process.
+  final bool offlineOnly;
+
+  StreamSubscription<LedgerChange>? _events;
+  Timer? _poll;
+  AppLifecycleListener? _lifecycle;
   Timer? _scheduled;
   Timer? _retryTimer;
   FirebaseRemote? _remote;
@@ -117,14 +134,12 @@ final class FirebaseSync extends ChangeNotifier {
     _requireOwner(actor);
     return _run(() async {
       if (config.database.origin == this.config?.database.origin &&
-          config.root == this.config?.root &&
           config.apiKey == this.config?.apiKey)
         return;
       await _enable(false);
       await _persist(
         _prefs.setStringList('firebase.config', [
           config.database.origin,
-          config.root,
           config.apiKey,
         ]),
       );
@@ -149,6 +164,12 @@ final class FirebaseSync extends ChangeNotifier {
   /// staff username signs in as that staff user (its email must be verified);
   /// every other valid account signs in as the owner.
   Future<Actor> signIn(String address, String password) async {
+    if (offlineOnly) {
+      throw const AuthorizationError(
+        'auth.offlineOnly',
+        'برنامه فعلاً فقط به‌صورت آفلاین کار می‌کند.',
+      );
+    }
     late Actor actor;
     await _run(() async {
       final configuration = config;
@@ -249,6 +270,12 @@ final class FirebaseSync extends ChangeNotifier {
   /// Opens the account that last signed in online on this device, without the
   /// internet. Cloud sync stays off until the next online sign-in.
   Future<Actor> signInOffline() async {
+    if (offlineOnly) {
+      throw const AuthorizationError(
+        'auth.offlineOnly',
+        'برنامه فعلاً فقط به‌صورت آفلاین کار می‌کند.',
+      );
+    }
     final account = _lastOnlineAccount();
     if (account == null) {
       throw const AuthorizationError(
@@ -308,6 +335,12 @@ final class FirebaseSync extends ChangeNotifier {
   }
 
   Future<void> setEnabled(Actor actor, bool value) async {
+    if (offlineOnly) {
+      throw const AuthorizationError(
+        'auth.offlineOnly',
+        'همگام‌سازی ابری در حالت آفلاین غیرفعال است.',
+      );
+    }
     _require(actor, Permissions.settingsManage);
     if (value) _require(actor, Permissions.backupCreate);
     await _run(() => _enable(value));
@@ -326,7 +359,7 @@ final class FirebaseSync extends ChangeNotifier {
   void wake() => _schedule(delay: Duration.zero);
 
   void _schedule({Duration delay = const Duration(seconds: 2)}) {
-    if (_closed || !signedIn) return;
+    if (offlineOnly || _closed || !signedIn) return;
     if (busy) {
       _rescan = true;
       return;
@@ -376,9 +409,11 @@ final class FirebaseSync extends ChangeNotifier {
         if (_disconnectAfterRun) return;
         final revision = _revision(cloud.value);
         final envelope = cloud.value;
-        if (envelope is Map &&
-            envelope['digest'] == digest &&
-            revision != null) {
+        final currentFormat = envelope is Map &&
+            envelope['format'] == LedgerSnapshot.cloudFormat;
+        final sameDigest =
+            envelope is Map && envelope['digest'] == digest;
+        if (envelope is Map && currentFormat && sameDigest && revision != null) {
           LedgerSnapshot.decode(envelope);
           await _acknowledge(
             digest,
@@ -386,9 +421,16 @@ final class FirebaseSync extends ChangeNotifier {
             pushed: envelope['uploadedAt'] as String?,
           );
         } else {
+          // Allow overwrite when: forced, cloud empty, format is outdated
+          // (structure migration), or the local marker was lost after a path
+          // change but cloud is still an old layout we must rewrite.
+          final formatMigration = envelope is Map && !currentFormat;
+          final knownRevision =
+              revision == null || revision == marker.revision;
           if (!force &&
-              (revision != marker.revision ||
-                  (revision == null && envelope != null))) {
+              !formatMigration &&
+              !knownRevision &&
+              envelope != null) {
             throw const FirebaseFailure(
               'نسخهٔ ابری متفاوت است. بازیابی کنید یا با تأیید، نسخهٔ محلی را نگه دارید.',
               status: 412,
@@ -495,18 +537,32 @@ final class FirebaseSync extends ChangeNotifier {
 
   String get _markerKey {
     final remote = _session();
-    final destination =
-        '${remote.config.database.origin}/${remote.uid}/${remote.config.root}';
+    final destination = '${remote.config.database.origin}/${remote.uid}';
     return 'firebase.sync.${sha256.convert(utf8.encode(destination))}';
   }
 
+  /// Pre-flatten installs stored markers under `…/{uid}/hadid`.
+  String get _legacyMarkerKey {
+    final remote = _session();
+    final destination =
+        '${remote.config.database.origin}/${remote.uid}/hadid';
+    return 'firebase.sync.${sha256.convert(utf8.encode(destination))}';
+  }
+
+  List<String>? get _markerRow {
+    final current = _prefs.getStringList(_markerKey);
+    if (current != null) return current;
+    final legacy = _prefs.getStringList(_legacyMarkerKey);
+    return legacy;
+  }
+
   ({String? digest, String? revision}) get _marker {
-    final stored = _prefs.getStringList(_markerKey);
+    final stored = _markerRow;
     return (digest: stored?.firstOrNull, revision: stored?.elementAtOrNull(1));
   }
 
   void _readHistory() {
-    final stored = _prefs.getStringList(_markerKey);
+    final stored = _markerRow;
     final push = stored?.elementAtOrNull(2);
     final restore = stored?.elementAtOrNull(3);
     lastPush = push == '' ? null : push;
@@ -515,12 +571,17 @@ final class FirebaseSync extends ChangeNotifier {
 
   String get _activityKey => '${_markerKey}.activity';
 
+  String get _legacyActivityKey => '${_legacyMarkerKey}.activity';
+
   void _readActivity() {
     final rows = <CloudActivity>[];
-    for (final saved
-        in _prefs.getStringList(_activityKey) ?? const <String>[]) {
+    final saved =
+        _prefs.getStringList(_activityKey) ??
+        _prefs.getStringList(_legacyActivityKey) ??
+        const <String>[];
+    for (final row in saved) {
       try {
-        rows.add(CloudActivity.decode(saved));
+        rows.add(CloudActivity.decode(row));
       } on Object {
         // Ignore an unreadable history row and keep the remaining activity.
       }
@@ -572,6 +633,13 @@ final class FirebaseSync extends ChangeNotifier {
         restored ?? lastRestore ?? '',
       ]),
     );
+    // Drop the pre-flatten marker/activity keys after a successful bind.
+    await _prefs.remove(_legacyMarkerKey);
+    final legacyActivity = _prefs.getStringList(_legacyActivityKey);
+    if (legacyActivity != null && _prefs.getStringList(_activityKey) == null) {
+      await _prefs.setStringList(_activityKey, legacyActivity);
+    }
+    await _prefs.remove(_legacyActivityKey);
     _readHistory();
     pending = false;
     error = null;
@@ -665,10 +733,11 @@ final class FirebaseSync extends ChangeNotifier {
   void dispose() {
     _closed = true;
     _scheduled?.cancel();
-    _poll.cancel();
+    _poll?.cancel();
     _retryTimer?.cancel();
-    _lifecycle.dispose();
-    unawaited(_events.cancel());
+    _lifecycle?.dispose();
+    final events = _events;
+    if (events != null) unawaited(events.cancel());
     super.dispose();
   }
 }

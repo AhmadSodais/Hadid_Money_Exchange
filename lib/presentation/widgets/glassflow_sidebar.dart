@@ -10,6 +10,7 @@ import '../../core/constants/app_assets.dart';
 import '../../core/constants/app_constants.dart';
 import '../../core/constants/app_routes.dart';
 import '../../core/keyboard/gf_keyboard.dart';
+import '../../core/security/app_offline_mode.dart';
 import '../../core/theme/app_colors.dart';
 import '../../core/theme/app_durations.dart';
 import '../../core/theme/app_radius.dart';
@@ -885,28 +886,30 @@ class _UserSessionTile extends StatelessWidget {
             ],
           ),
         ),
-        PopupMenuItem<_TileAction>(
-          value: _TileAction.switchUser,
-          height: 40,
-          child: Row(
-            children: [
-              Icon(Icons.switch_account_outlined, size: 18, color: AppColors.textSecondary),
-              const SizedBox(width: 10),
-              Text('ورود با کاربر دیگر', style: AppTypography.body),
-            ],
+        if (!AppOfflineMode.enabled) ...[
+          PopupMenuItem<_TileAction>(
+            value: _TileAction.switchUser,
+            height: 40,
+            child: Row(
+              children: [
+                Icon(Icons.switch_account_outlined, size: 18, color: AppColors.textSecondary),
+                const SizedBox(width: 10),
+                Text('ورود با کاربر دیگر', style: AppTypography.body),
+              ],
+            ),
           ),
-        ),
-        PopupMenuItem<_TileAction>(
-          value: _TileAction.logout,
-          height: 40,
-          child: Row(
-            children: [
-              Icon(Icons.logout_rounded, size: 18, color: AppColors.error),
-              const SizedBox(width: 10),
-              Text('خروج از حساب', style: AppTypography.body.copyWith(color: AppColors.error)),
-            ],
+          PopupMenuItem<_TileAction>(
+            value: _TileAction.logout,
+            height: 40,
+            child: Row(
+              children: [
+                Icon(Icons.logout_rounded, size: 18, color: AppColors.error),
+                const SizedBox(width: 10),
+                Text('خروج از حساب', style: AppTypography.body.copyWith(color: AppColors.error)),
+              ],
+            ),
           ),
-        ),
+        ],
       ];
 
   @override

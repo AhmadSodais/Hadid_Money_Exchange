@@ -10,10 +10,13 @@ import 'package:persian_datetime_picker/persian_datetime_picker.dart';
 import 'package:provider/provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'application/app_services.dart';
+import 'application/app_update_check.dart';
 import 'application/firebase_sync.dart';
+import 'application/security_service.dart';
 import 'core/utils/provider_masking.dart';
 import 'core/constants/app_constants.dart';
 import 'core/routing/app_router.dart';
+import 'core/security/app_offline_mode.dart';
 import 'core/security/authorized_login.dart';
 import 'core/snackbar/snackbar_viewmodel.dart';
 import 'core/theme/app_colors.dart';
@@ -35,8 +38,10 @@ import 'presentation/providers/app_settings_provider.dart';
 import 'presentation/providers/device_authorization_provider.dart';
 import 'presentation/session/app_session.dart';
 import 'presentation/session/sign_out.dart';
+import 'presentation/widgets/app_entry_loading_page.dart';
 import 'presentation/widgets/app_lock_gate.dart';
 import 'presentation/widgets/device_auth_gate.dart';
+import 'presentation/widgets/full_screen_shortcut_host.dart';
 
 bool _isWindowsKeyboardGlitch(Object error) {
   final text = error.toString();
@@ -109,9 +114,12 @@ Future<void> main() async {
       username: AuthorizedLogin.ownerUsername,
       password: AuthorizedLogin.ownerPassword,
     );
-    // The signed-in user stays signed in across launches until they sign out
-    // or switch user (see _AppRootState._signOut).
-    restoreUserId = prefs.getInt(AppConstants.prefSignedInUserId);
+    // Offline mode always opens as the local owner. Otherwise the signed-in
+    // user stays signed in across launches until they sign out or switch user
+    // (see _AppRootState._signOut).
+    restoreUserId = AppOfflineMode.enabled
+        ? SecurityService.ownerUserId
+        : prefs.getInt(AppConstants.prefSignedInUserId);
     _scheduleAutoExcelExport(opened);
     services = opened;
   } catch (e, st) {
@@ -132,7 +140,14 @@ Future<void> main() async {
           ChangeNotifierProvider(create: (_) => AppSettingsProvider(prefs)),
           ChangeNotifierProvider(create: (_) => AppLockProvider(prefs)),
           if (services != null)
-            ChangeNotifierProvider(create: (_) => FirebaseSync(services!, prefs), lazy: false),
+            ChangeNotifierProvider(
+              create: (_) => FirebaseSync(
+                services!,
+                prefs,
+                offlineOnly: AppOfflineMode.enabled,
+              ),
+              lazy: false,
+            ),
           ChangeNotifierProvider(
             create: (_) {
               final vm = SnackbarViewModel();
@@ -177,11 +192,19 @@ class _AppRoot extends StatefulWidget {
 }
 
 class _AppRootState extends State<_AppRoot> {
+  static const _entryLoadingDuration = Duration(seconds: 4);
+
   AppSession? _session;
   GoRouter? _router;
   late String? _startupWarning = widget.startupWarning;
   late final SignOut _signOutAction = SignOut(_signOut);
   late bool _restoring = widget.restoreUserId != null && widget.services != null;
+
+  /// Full-screen branded loading before the main-app entrance animation.
+  bool _entryLoading = false;
+
+  /// Bumps whenever the entrance reveal should play from the start.
+  int _entranceId = 0;
 
   @override
   void initState() {
@@ -189,33 +212,83 @@ class _AppRootState extends State<_AppRoot> {
     final userId = widget.restoreUserId;
     if (_restoring && userId != null) {
       unawaited(_restore(userId));
+    } else if (AppOfflineMode.enabled && widget.services != null) {
+      _restoring = true;
+      unawaited(_restore(SecurityService.ownerUserId));
     }
+  }
+
+  Future<void> _waitEntryLoading(DateTime started) async {
+    final elapsed = DateTime.now().difference(started);
+    if (elapsed < _entryLoadingDuration) {
+      await Future<void>.delayed(_entryLoadingDuration - elapsed);
+    }
+  }
+
+  /// Holds the branded loading page, then reveals the main app with entrance motion.
+  Future<void> _presentMain(AppSession session) async {
+    final started = DateTime.now();
+    setState(() {
+      _session = session;
+      _router = createAppRouter();
+      _restoring = false;
+      _entryLoading = true;
+    });
+    await _waitEntryLoading(started);
+    if (!mounted) return;
+    setState(() {
+      _entryLoading = false;
+      _entranceId++;
+    });
   }
 
   /// Reopens the saved session without the login page. If that user is no
   /// longer active (or the record is gone), the saved id is dropped and the
-  /// login page is shown instead.
+  /// login page is shown instead — except in offline mode, which always
+  /// retries as the local owner.
   Future<void> _restore(int userId) async {
+    final started = DateTime.now();
     try {
       final session = await AppSession.start(widget.services!, userId);
       if (!mounted) {
         session.dispose();
         return;
       }
+      if (AppOfflineMode.enabled) {
+        await widget.prefs.setInt(AppConstants.prefSignedInUserId, userId);
+      }
+      // Keep the entry loading page up for the full 4s, then entrance-reveal.
       setState(() {
         _session = session;
         _router = createAppRouter();
         _restoring = false;
+        _entryLoading = true;
+      });
+      await _waitEntryLoading(started);
+      if (!mounted) return;
+      setState(() {
+        _entryLoading = false;
+        _entranceId++;
       });
     } catch (e, st) {
       debugPrint('Session restore failed: $e\n$st');
-      await widget.prefs.remove(AppConstants.prefSignedInUserId);
+      if (!AppOfflineMode.enabled) {
+        await widget.prefs.remove(AppConstants.prefSignedInUserId);
+      }
       if (!mounted) return;
-      setState(() => _restoring = false);
+      if (AppOfflineMode.enabled && userId != SecurityService.ownerUserId) {
+        unawaited(_restore(SecurityService.ownerUserId));
+        return;
+      }
+      setState(() {
+        _restoring = false;
+        _entryLoading = false;
+      });
     }
   }
 
   Future<void> _signOut() async {
+    if (AppOfflineMode.enabled) return;
     final session = _session;
     final router = _router;
     if (session == null) return;
@@ -231,6 +304,7 @@ class _AppRootState extends State<_AppRoot> {
       _session = null;
       _router = null;
       _startupWarning = null;
+      _entryLoading = false;
     });
     // The outgoing app still holds both until this frame has unmounted it.
     WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -246,10 +320,7 @@ class _AppRootState extends State<_AppRoot> {
       return;
     }
     await widget.prefs.setInt(AppConstants.prefSignedInUserId, actor.userId);
-    setState(() {
-      _session = session;
-      _router = createAppRouter();
-    });
+    await _presentMain(session);
   }
 
   @override
@@ -260,12 +331,27 @@ class _AppRootState extends State<_AppRoot> {
       return HadidExchangeApp(home: _StartupErrorScreen(error: widget.startupError ?? ''));
     }
     if (session == null && _restoring) {
-      // Blank while the saved session is being reopened; no login flash.
-      return HadidExchangeApp(
-        home: Scaffold(backgroundColor: AppColors.background, body: const SizedBox.shrink()),
-      );
+      // Entry loading while the saved session is being reopened; no login flash.
+      return const HadidExchangeApp(home: AppEntryLoadingPage());
     }
     if (session == null) {
+      // Offline mode never shows the cloud login screen.
+      if (AppOfflineMode.enabled) {
+        return HadidExchangeApp(
+          home: _restoring
+              ? const AppEntryLoadingPage()
+              : Scaffold(
+                  backgroundColor: AppColors.background,
+                  body: Center(
+                    child: Text(
+                      'ورود محلی برقرار نشد. برنامه را ببندید و دوباره باز کنید.',
+                      style: AppTypography.body.copyWith(color: AppColors.textSecondary),
+                      textAlign: TextAlign.center,
+                    ),
+                  ),
+                ),
+        );
+      }
       return HadidExchangeApp(
         home: LoginPage(
           firebase: context.read<FirebaseSync>(),
@@ -273,14 +359,16 @@ class _AppRootState extends State<_AppRoot> {
         ),
       );
     }
+    if (_entryLoading) {
+      return const HadidExchangeApp(home: AppEntryLoadingPage());
+    }
     return MultiProvider(
       providers: [
         ChangeNotifierProvider.value(value: session),
         Provider.value(value: _signOutAction),
       ],
       child: _EntranceReveal(
-        // One reveal per signed-in session, not per rebuild.
-        key: ValueKey(session),
+        key: ValueKey(_entranceId),
         enabled: !context.read<AppSettingsProvider>().reducedMotion,
         child: HadidExchangeApp(router: _router, startupWarning: _startupWarning),
       ),
@@ -288,8 +376,8 @@ class _AppRootState extends State<_AppRoot> {
   }
 }
 
-/// Plays once when the main app first appears after sign-in: the whole app
-/// glides down from the top edge while fading in and settling to full size.
+/// Plays once when the main app first appears after sign-in / entry loading:
+/// the whole app glides down from the top edge while fading in and settling.
 class _EntranceReveal extends StatelessWidget {
   const _EntranceReveal({super.key, required this.child, required this.enabled});
 
@@ -454,10 +542,14 @@ class HadidExchangeApp extends StatelessWidget {
           ),
         );
 
-    return GfScaleHost(
-      child: DeviceAuthGate(
-        frame: themed,
-        child: content(themed),
+    return FullScreenShortcutHost(
+      child: GfScaleHost(
+        child: AppOfflineMode.enabled
+            ? content(themed)
+            : DeviceAuthGate(
+                frame: themed,
+                child: content(themed),
+              ),
       ),
     );
   }
@@ -477,12 +569,15 @@ class _StartupNoticeState extends State<_StartupNotice> {
   @override
   void initState() {
     super.initState();
-    final warning = widget.warning;
-    if (warning != null) {
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted) GfToast.warning(context, warning, duration: const Duration(seconds: 10));
-      });
-    }
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      final warning = widget.warning;
+      if (warning != null) {
+        GfToast.warning(context, warning, duration: const Duration(seconds: 10));
+      }
+      // Quiet network check; snackbar only when a newer release is published.
+      unawaited(AppUpdateCheck.notifyIfAvailable(context));
+    });
   }
 
   @override

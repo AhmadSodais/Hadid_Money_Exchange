@@ -707,6 +707,9 @@ class _SignedAmountDialogState extends State<_SignedAmountDialog> {
   bool _owedToCustomer = true;
   BusinessDate _date = BusinessDate.today();
   bool _saving = false;
+
+  /// Once the user edits the description, auto drafts stop overwriting it.
+  bool _reasonEdited = false;
   final String _key = PostingService.newIdempotencyKey();
 
   @override
@@ -715,6 +718,7 @@ class _SignedAmountDialogState extends State<_SignedAmountDialog> {
     final drawers = context.read<AppSession>().activeDrawers;
     final selected = context.read<AppSettingsProvider>().selectedDrawerId;
     _drawerId = drawers.any((d) => d.id == selected) ? selected : drawers.firstOrNull?.id;
+    if (!widget.adjustment) _reason.text = _draftOpeningDescription();
   }
 
   @override
@@ -722,6 +726,20 @@ class _SignedAmountDialogState extends State<_SignedAmountDialog> {
     _amount.dispose();
     _reason.dispose();
     super.dispose();
+  }
+
+  /// Short note for the description field from the chosen side and currency.
+  String _draftOpeningDescription() {
+    final currency = _currency?.nameFa;
+    if (_owedToCustomer) {
+      return currency == null ? 'طلب اولیه مشتری' : 'طلب اولیه $currency';
+    }
+    return currency == null ? 'بدهی اولیه مشتری' : 'بدهی اولیه $currency';
+  }
+
+  void _refreshOpeningDescription() {
+    if (widget.adjustment || _reasonEdited) return;
+    _reason.text = _draftOpeningDescription();
   }
 
   Future<void> _save() async {
@@ -795,7 +813,10 @@ class _SignedAmountDialogState extends State<_SignedAmountDialog> {
             child: GfChoiceChips<bool>(
               expand: true,
               value: _owedToCustomer,
-              onChanged: (v) => setState(() => _owedToCustomer = v),
+              onChanged: (v) => setState(() {
+                _owedToCustomer = v;
+                _refreshOpeningDescription();
+              }),
               options: const [
                 GfChoiceOption(true, 'ما به او بدهکاریم', icon: Icons.south_west),
                 GfChoiceOption(false, 'او به ما بدهکار است', icon: Icons.north_east),
@@ -808,7 +829,13 @@ class _SignedAmountDialogState extends State<_SignedAmountDialog> {
             title: 'ارز و مبلغ',
             child: DialogResponsiveRow(
               children: [
-                CurrencyPicker(value: _currency, onChanged: (c) => setState(() => _currency = c)),
+                CurrencyPicker(
+                  value: _currency,
+                  onChanged: (c) => setState(() {
+                    _currency = c;
+                    _refreshOpeningDescription();
+                  }),
+                ),
                 AmountField(controller: _amount, label: 'مبلغ'),
               ],
             ),
@@ -835,11 +862,14 @@ class _SignedAmountDialogState extends State<_SignedAmountDialog> {
                 ),
                 const SizedBox(height: 12),
                 GfTextField(
-                  label: widget.adjustment ? 'دلیل اصلاح' : 'توضیح (اختیاری)',
+                  label: widget.adjustment ? 'دلیل اصلاح' : 'توضیح',
                   required: widget.adjustment,
                   controller: _reason,
                   minLines: 1,
                   maxLines: 3,
+                  onChanged: widget.adjustment
+                      ? null
+                      : (_) => _reasonEdited = true,
                 ),
               ],
             ),

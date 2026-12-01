@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
 import '../../core/theme/app_colors.dart';
+import '../../core/widgets/gf_loader.dart';
 import '../providers/device_authorization_provider.dart';
 import 'unauthorized_device_screen.dart';
 
@@ -23,7 +24,7 @@ class DeviceAuthGate extends StatelessWidget {
       return frame(
         Material(
           color: AppColors.background,
-          child: Center(child: CircularProgressIndicator(color: AppColors.primary)),
+          child: const GfPageLoader.startup(),
         ),
       );
     }

@@ -17,6 +17,7 @@ import '../../application/posting_service.dart';
 import '../../application/read_models.dart';
 import '../../core/constants/app_constants.dart';
 import '../../core/constants/app_font.dart';
+import '../../core/security/app_offline_mode.dart';
 import '../../core/theme/app_colors.dart';
 import '../../core/theme/app_radius.dart';
 import '../../core/theme/app_typography.dart';
@@ -70,7 +71,17 @@ enum _Section {
 }
 
 /// Kept in code but not offered in the settings navigation.
-const _hiddenSections = {_Section.legacyImport, _Section.audit, _Section.backup, _Section.account};
+Set<_Section> get _hiddenSections => {
+      _Section.legacyImport,
+      _Section.audit,
+      _Section.backup,
+      _Section.account,
+      // Local-only mode: hide cloud sync UI until it is turned back on.
+      if (AppOfflineMode.enabled) ...{
+        _Section.syncCenter,
+        _Section.system,
+      },
+    };
 
 /// SHA-256 of the password that opens the «سیستم» section.
 const _systemPasswordHash = '5dff5208d3135172fdbef2dd19e90fe305e736f79d047bcd012dcc1acf2724e1';
@@ -186,7 +197,21 @@ class _SettingsPageState extends State<SettingsPage> {
       searchHint: 'جستجو در تنظیمات...',
       onSearch: _onSearch,
       actions: [
-        if (sync != null && s.can(Permissions.backupCreate))
+        if (sync != null && s.can(Permissions.backupCreate)) ...[
+          if (sync.status == CloudStatus.conflict &&
+              s.can(Permissions.backupRestore))
+            GfSecondaryButton(
+              label: 'ارسال نسخهٔ محلی',
+              icon: Icons.upload_outlined,
+              isLoading: sync.busy,
+              onPressed: !sync.signedIn || sync.busy
+                  ? null
+                  : () => runAction(
+                        context,
+                        () => sync.syncNow(s.actor, keepLocal: true),
+                        success: 'نسخهٔ محلی روی سرور ارسال شد.',
+                      ),
+            ),
           GfPrimaryButton(
             label: 'همگام‌سازی اکنون',
             icon: Icons.cloud_upload_outlined,
@@ -196,6 +221,7 @@ class _SettingsPageState extends State<SettingsPage> {
                 : () => runAction(context, () => sync.syncNow(s.actor),
                     success: 'همگام‌سازی انجام شد.'),
           ),
+        ],
       ],
       body: LayoutBuilder(
         builder: (context, constraints) {

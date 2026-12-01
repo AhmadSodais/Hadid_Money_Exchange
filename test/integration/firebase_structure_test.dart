@@ -19,8 +19,8 @@ import '../support/harness.dart';
 // ---------------------------------------------------------------- fake RTDB
 
 /// A Realtime Database stand-in that enforces what the real service enforces
-/// on `users/{uid}/{root}/ledger_snapshot`: key rules, depth, no `null` or
-/// empty children, no array-like keys, the validation rule from
+/// on `users/{uid}` (per-table keys): key rules, depth, no `null` or empty
+/// children, no array-like keys, the validation rule from
 /// `firebase/database.rules.json`, and ETag compare-and-set.
 final class _Rtdb {
   _Rtdb(this.config);
@@ -58,15 +58,15 @@ final class _Rtdb {
     writes++;
   }
 
-  /// Everything Firebase would refuse, silently change, or reject through
-  /// the project's rules for a value written at `ledger_snapshot`.
+  /// Everything Firebase would refuse for the POS-style `users/{uid}` layout
+  /// (arrays with a leading null slot are intentional, like the other project).
   static List<String> rtdbProblems(Object? root) {
     final problems = <String>[];
-    void walk(Object? node, String path, int depth) {
+    void walk(Object? node, String path, int depth, {bool inArray = false}) {
       if (depth > 32) problems.add('$path: deeper than 32 levels');
       switch (node) {
         case null:
-          problems.add('$path: null value (Firebase drops it)');
+          if (!inArray) problems.add('$path: null value (Firebase drops it)');
         case Map():
           if (node.isEmpty) problems.add('$path: empty object (Firebase drops it)');
           for (final entry in node.entries) {
@@ -78,13 +78,13 @@ final class _Rtdb {
                 RegExp(r'[.$#\[\]/\x00-\x1F\x7F]').hasMatch(key)) {
               problems.add('$here: illegal key');
             }
-            if (RegExp(r'^\d+$').hasMatch(key)) {
-              problems.add('$here: integer-like key (Firebase turns it into an array)');
-            }
             walk(entry.value, here, depth + 1);
           }
         case List():
-          problems.add('$path: list (use keyed objects)');
+          if (node.isEmpty) problems.add('$path: empty list');
+          for (var i = 0; i < node.length; i++) {
+            walk(node[i], '$path/$i', depth + 1, inArray: true);
+          }
         case String():
           if (utf8.encode(node).length > 10 * 1024 * 1024) {
             problems.add('$path: string above 10 MB');
@@ -98,16 +98,22 @@ final class _Rtdb {
       }
     }
 
-    walk(root, 'ledger_snapshot', 1);
-    // ".validate" of database.rules.json.
+    walk(root, 'users/\$uid', 1);
+    // ".validate" of database.rules.json (meta only; tables are POS arrays).
     if (root is! Map ||
         root['schema'] is! num ||
-        root['format'] != 1 ||
+        root['format'] != LedgerSnapshot.cloudFormat ||
         root['digest'] is! String ||
-        root['tables'] is! Map ||
         root['revision'] is! String ||
         root['uploadedAt'] is! String) {
-      problems.add('ledger_snapshot: fails the database rules validation');
+      problems.add('users/\$uid: fails the database rules validation');
+    }
+    for (final table in LedgerSnapshot.tables.keys) {
+      final node = root is Map ? root[table] : null;
+      if (node == null) continue;
+      if (node is! List && node is! Map) {
+        problems.add('users/\$uid/$table: must be a list or map of rows');
+      }
     }
     return problems;
   }
@@ -188,7 +194,6 @@ final class _Pc {
     final prefs = _Prefs()
       ..values['firebase.config'] = [
         cloud.config.database.origin,
-        cloud.config.root,
         cloud.config.apiKey,
       ];
     final sync = FirebaseSync(
@@ -487,7 +492,7 @@ void main() {
 
   setUp(() {
     cloud = _Rtdb(
-      FirebaseConfig('https://hadid-test.firebaseio.com', 'hadid', 'test-key'),
+      FirebaseConfig('https://hadid-test.firebaseio.com', 'test-key'),
     );
   });
 
@@ -511,22 +516,37 @@ void main() {
         isEmpty,
         reason: 'what the server holds must obey every Firebase storage rule',
       );
-      expect(root.keys, containsAll(['schema', 'format', 'digest', 'tables', 'revision', 'uploadedAt']));
-      expect(root['format'], 1);
+      expect(
+        root.keys.toSet(),
+        {
+          ...LedgerSnapshot.metaKeys,
+          ...LedgerSnapshot.tables.keys,
+        },
+      );
+      expect(root['format'], LedgerSnapshot.cloudFormat);
 
       // Round trip through the server changes nothing.
       final decoded = LedgerSnapshot.decode(root);
       expect(LedgerSnapshot.digest(decoded), root['digest']);
       expect(LedgerSnapshot.digest(decoded), await a.digest());
 
-      // Every synced table is present, counted correctly, without gaps.
-      final tables = root['tables'] as Map;
-      expect(tables.keys.toSet(), LedgerSnapshot.tables.keys.toSet());
-      for (final entry in tables.entries) {
-        final rows = entry.value as Map;
-        expect(rows['count'], rows.length - 1, reason: entry.key as String);
-        for (var i = 0; i < (rows['count'] as int); i++) {
-          expect(rows['r$i'], isA<String>(), reason: '${entry.key}/r$i');
+      // POS-style: each non-empty table is a list with a leading null slot.
+      for (final table in LedgerSnapshot.tables.keys) {
+        final rows = root[table];
+        if (rows == null) continue;
+        expect(rows, isA<List>(), reason: table);
+        final list = rows as List;
+        expect(list, isNotEmpty, reason: table);
+        expect(list.first, isNull, reason: '$table[0] unused like POS');
+        for (var i = 1; i < list.length; i++) {
+          final row = list[i];
+          if (row == null) continue; // sparse id gap
+          expect(row, isA<Map>(), reason: '$table/$i');
+          expect(
+            (row as Map).values,
+            everyElement(isNotNull),
+            reason: '$table/$i must omit null fields',
+          );
         }
       }
       // The scenario really exercised the ledger.
@@ -553,18 +573,17 @@ void main() {
       ) as Map;
       final uid = (rules['rules'] as Map)['users'][r'$uid'] as Map;
       expect(uid['.read'], contains(r'auth.uid === $uid'));
-      final snapshot = (uid[r'$root'] as Map)['ledger_snapshot'] as Map;
-      expect(snapshot['.write'], contains(r'auth.uid === $uid'));
-      final validate = snapshot['.validate'] as String;
+      expect(uid['.write'], contains(r'auth.uid === $uid'));
+      final validate = uid['.validate'] as String;
 
       final a = await openPc('A');
       await a.h.customer('نمونه');
       await a.sync.syncNow(a.h.owner);
-      for (final key in (cloud.stored as Map).keys) {
+      for (final key in LedgerSnapshot.metaKeys) {
         expect(validate, contains("'$key'"), reason: 'rules must know "$key"');
       }
-      // Nothing else is writable beside ledger_snapshot.
-      expect((uid[r'$root'] as Map).keys, ['ledger_snapshot']);
+      // Write rules apply on the uid node itself (POS table arrays are free-form).
+      expect(uid.keys.where((k) => !'$k'.startsWith('.')), isEmpty);
     });
 
     test('no row appears twice and primary keys are unique', () async {
@@ -619,7 +638,7 @@ void main() {
       ]) {
         expect(text, isNot(contains(secret)), reason: secret);
       }
-      final tables = (cloud.stored as Map)['tables'] as Map;
+      final stored = cloud.stored as Map;
       for (final local in [
         'users',
         'roles',
@@ -633,8 +652,12 @@ void main() {
         'migration_issues',
         'schema_migrations',
       ]) {
-        expect(tables.containsKey(local), isFalse, reason: local);
+        expect(stored.containsKey(local), isFalse, reason: local);
       }
+      expect(
+        stored.keys.where((k) => !LedgerSnapshot.metaKeys.contains(k)),
+        everyElement(isIn(LedgerSnapshot.tables.keys)),
+      );
       final settings = (LedgerSnapshot.decode(cloud.stored)['application_settings']!)
           .map((row) => (jsonDecode(row) as Map)['key'] as String);
       expect(
@@ -663,7 +686,11 @@ void main() {
 
       final local = await a.capture();
       final remote = LedgerSnapshot.decode(cloud.stored);
-      expect(remote, local, reason: 'server copy equals local, byte for byte');
+      expect(
+        LedgerSnapshot.digest(remote),
+        LedgerSnapshot.digest(local),
+        reason: 'server copy matches local after RTDB omits null fields',
+      );
       final customer = remote['customers']!
           .map((r) => jsonDecode(r) as Map)
           .firstWhere((r) => (r['name'] as String).contains('quote'));
@@ -950,9 +977,11 @@ void main() {
       await b.h.customer('محلی');
       final before = await b.digest();
 
-      final tables = (cloud.stored as Map)['tables'] as Map;
-      final customers = tables['customers'] as Map;
-      customers['r0'] = (customers['r0'] as String).replaceFirst('{', '{"injected":1,');
+      final envelope = cloud.stored as Map;
+      final customers = envelope['customers'] as List;
+      final first = Map<String, Object?>.from(customers[1] as Map);
+      first['injected'] = 1;
+      customers[1] = first;
       await expectLater(b.sync.fetch(b.h.owner), throwsA(isA<FirebaseFailure>()));
       expect(await b.digest(), before);
       expect(b.sync.status, CloudStatus.failed);
@@ -967,10 +996,15 @@ void main() {
       final before = await b.digest();
 
       for (final damage in <void Function(Map)>[
-        (m) => m['format'] = 2,
+        (m) => m['format'] = 99,
         (m) => m['schema'] = 999,
-        (m) => (m['tables'] as Map).remove('transactions'),
-        (m) => ((m['tables'] as Map)['customers'] as Map)['count'] = 99,
+        (m) => m['customers'] = 'not-a-list',
+        (m) {
+          // Drop a required row field so digest fails after decode.
+          final rows = m['customers'] as List;
+          final row = Map<String, Object?>.from(rows[1] as Map)..remove('code');
+          rows[1] = row;
+        },
       ]) {
         final copy = jsonDecode(jsonEncode(cloud.stored)) as Map;
         damage(copy);
@@ -991,7 +1025,6 @@ void main() {
         _Prefs()
           ..values['firebase.config'] = [
             cloud.config.database.origin,
-            cloud.config.root,
             cloud.config.apiKey,
           ],
         remoteFactory: (_) => rejecting,
@@ -1021,7 +1054,10 @@ void main() {
       await a.sync.syncNow(a.h.owner);
       final fresh = cloud.stored as Map;
       expect(fresh['revision'], isNot(revision));
-      expect(LedgerSnapshot.decode(fresh), await a.capture());
+      expect(
+        LedgerSnapshot.digest(LedgerSnapshot.decode(fresh)),
+        await a.digest(),
+      );
     });
   });
 

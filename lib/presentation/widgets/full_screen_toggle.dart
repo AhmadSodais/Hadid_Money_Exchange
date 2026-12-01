@@ -30,8 +30,8 @@ class _FullScreenToggleState extends State<FullScreenToggle> {
       valueListenable: WindowFullScreen.state,
       builder: (context, isFullScreen, _) {
         final tooltip = isFullScreen
-            ? 'common.exitFullScreen'.tr()
-            : 'common.fullScreen'.tr();
+            ? '${'common.exitFullScreen'.tr()} (F11)'
+            : '${'common.fullScreen'.tr()} (F11)';
         final controlH = AppSpacing.controlHeightOf(context);
         return Container(
           height: controlH,

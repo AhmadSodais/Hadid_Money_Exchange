@@ -118,17 +118,13 @@ void main() {
     },
   );
 
-  test('server link accepts the default root or a single custom folder', () {
+  test('server link accepts the database origin and ignores old folder paths', () {
     const origin = 'https://hadid-test.firebaseio.com';
-    expect(FirebaseConfig.fromServerLink('$origin/', 'test-key').root, 'hadid');
-    final custom = FirebaseConfig.fromServerLink(
-      '$origin/exchange/',
-      'test-key',
-    );
-    expect(custom.database.origin, origin);
-    expect(custom.serverLink, '$origin/exchange');
+    expect(FirebaseConfig.fromServerLink('$origin/', 'test-key').serverLink, origin);
+    final legacy = FirebaseConfig.fromServerLink('$origin/hadid/', 'test-key');
+    expect(legacy.database.origin, origin);
+    expect(legacy.serverLink, origin);
     for (final link in [
-      '$origin/users/store',
       '$origin?auth=value',
       'http://example.org',
     ]) {
@@ -142,12 +138,11 @@ void main() {
   setUp(() async {
     h = await Harness.create();
     cloud = _Cloud(
-      FirebaseConfig('https://hadid-test.firebaseio.com', 'hadid', 'test-key'),
+      FirebaseConfig('https://hadid-test.firebaseio.com', 'test-key'),
     );
     SharedPreferences.setMockInitialValues({
       'firebase.config': [
         cloud.config.database.origin,
-        cloud.config.root,
         cloud.config.apiKey,
       ],
     });
@@ -256,7 +251,6 @@ void main() {
     SharedPreferences.setMockInitialValues({
       'firebase.config': [
         cloud.config.database.origin,
-        cloud.config.root,
         cloud.config.apiKey,
       ],
     });
@@ -316,7 +310,6 @@ void main() {
     SharedPreferences.setMockInitialValues({
       'firebase.config': [
         cloud.config.database.origin,
-        cloud.config.root,
         cloud.config.apiKey,
       ],
     });

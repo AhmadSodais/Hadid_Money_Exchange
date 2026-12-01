@@ -9,19 +9,19 @@ abstract final class AppConstants {
   /// Build number; with [appVersion] this must stay aligned with
   /// `version: <appVersion>+<appBuildNumber>` in `pubspec.yaml`. The updater
   /// compares the manifest `shortVersion` against this build number.
-  static const int appBuildNumber = 3;
+  static const int appBuildNumber = 9;
 
   /// Update manifest (the release gate). Users are offered an update only
   /// when this file on the repo's `main` branch lists a `shortVersion`
   /// higher than [appBuildNumber]; pushing code alone publishes nothing.
   static const String updateManifestUrl =
-      'https://raw.githubusercontent.com/AhmadSodais/Hadid_Money_Exchange/main/app-archive.json';
+      'https://raw.githubusercontent.com/AhmadSodais/Money-Exchange-Updater/main/app-archive.json';
 
   /// Firebase connection used by every install, so the login screen works
   /// before anything is configured. Fill both from the Firebase console
-  /// (Realtime Database URL, and Project settings → Web API key). A link saved
-  /// in Settings → «لینک سرور Firebase» overrides these. Leave empty to
-  /// require that setup instead.
+  /// (Realtime Database URL origin only, and Project settings → Web API key).
+  /// Ledger tables are stored at `users/{uid}/{table}` as POS-style row
+  /// arrays. A link saved in Settings → «لینک سرور» overrides these.
   static const String firebaseDatabaseUrl = '';
   static const String firebaseWebApiKey = '';
 

@@ -53,6 +53,6 @@ abstract final class AppAssets {
   static const sales = 'assets/images/sales.svg';
   static const salseFilled = 'assets/images/sales_filled.svg';
 
-  static const hadidLogo = 'assets/images/hadid_logo.jpg';
+  static const hadidLogo = 'assets/images/hadid_logo.png';
   static const appIcon = 'assets/images/app_icon.png';
 }

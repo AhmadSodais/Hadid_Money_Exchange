@@ -5,6 +5,7 @@ import '../../application/posting_service.dart';
 import '../../application/rate_service.dart';
 import '../../application/read_models.dart';
 import '../../core/theme/app_colors.dart';
+import '../../core/theme/app_typography.dart';
 import '../../core/utils/formatters.dart';
 import '../../core/widgets/widgets.dart';
 import '../../domain/errors/domain_errors.dart';
@@ -22,19 +23,11 @@ import 'exchange_ui.dart';
 const kDebtPaymentNote = 'پرداخت بدهی';
 
 /// تبدیل ارز: converts part of a customer's balance from one currency into
-/// another (e.g. the customer's Afghanis into Dollars).
+/// another (e.g. 10,000 AFN → USD at the dollar rate). A second mode pays a
+/// debt with a held currency.
 ///
-/// A second mode, پرداخت بدهی با موجودی, uses a currency the customer holds
-/// to pay off a debt in another currency: the held amount is converted at
-/// the rate and lands on the debt account, which clears the debt; anything
-/// left over stays as the customer's credit, and an exact match leaves the
-/// account at zero.
-///
-/// Posted as an ordinary buy/sell whose two legs both settle on the
-/// customer's account: no cash moves, and the deal can be edited or deleted
-/// like any other exchange.
-///
-/// The form is laid out as simple numbered steps.
+/// Convert flow: enter source amount + rate → destination amount is filled
+/// and stays editable (editing it recalculates the rate).
 class CurrencyConversionDialog extends StatefulWidget {
   const CurrencyConversionDialog({
     super.key,
@@ -45,8 +38,6 @@ class CurrencyConversionDialog extends StatefulWidget {
 
   final CustomerRecord customer;
   final List<CustomerBalance> balances;
-
-  /// Currency to convert from; defaults to one the customer holds.
   final String? initialFrom;
 
   static Future<void> show(
@@ -68,30 +59,30 @@ class CurrencyConversionDialog extends StatefulWidget {
   State<CurrencyConversionDialog> createState() => _CurrencyConversionDialogState();
 }
 
-/// The amount field the user typed in; the other one is computed from it.
-enum _Side { from, to }
-
-/// Plain currency conversion, or paying a debt with a held currency.
 enum _Mode { convert, settle }
 
 typedef _Preview = ({int? fromMinor, int? toMinor, int? baseMinor, Decimal? rate, String? error});
 
 class _CurrencyConversionDialogState extends State<CurrencyConversionDialog> {
-  final _fromAmount = TextEditingController();
-  final _toAmount = TextEditingController();
+  /// Primary amount — in convert: held currency; in settle: debt currency.
+  final _amount = TextEditingController();
+
+  /// Editable result — in convert: received currency; in settle: withdrawal.
+  final _result = TextEditingController();
   final _rate = TextEditingController();
 
-  /// Read-only display of the debt being paid (settle mode).
-  final _debtView = TextEditingController();
-
   _Mode _mode = _Mode.convert;
+
+  /// Currency leaving the customer's held balance.
   Currency? _from;
+
+  /// Currency credited (convert) or debt currency being paid (settle).
   Currency? _to;
 
-  /// Rate quoted as `1 from = rate to` (the exchange buys [_from]) when
-  /// true, otherwise `1 to = rate from` (the exchange sells [_to]).
+  /// Rate as `1 base = rate quote`. Prefer `1 foreign = ? local`.
   bool _fromIsBase = false;
-  _Side _driver = _Side.from;
+  bool _rateEdited = false;
+  bool _resultEdited = false;
   BoardRate? _board;
   BusinessDate _date = BusinessDate.today();
   bool _saving = false;
@@ -103,16 +94,16 @@ class _CurrencyConversionDialogState extends State<CurrencyConversionDialog> {
     final s = context.read<AppSession>();
     final held = _heldCurrencies(s.activeCurrencies);
     _from = held.where((c) => c.code == widget.initialFrom).firstOrNull ?? held.firstOrNull;
-    _setTo(_toChoices(s.activeCurrencies).firstOrNull);
+    final toChoices = _toChoices(s.activeCurrencies);
+    _to = toChoices.where((c) => c.code == 'USD').firstOrNull ?? toChoices.firstOrNull;
     WidgetsBinding.instance.addPostFrameCallback((_) => _loadRate());
   }
 
   @override
   void dispose() {
-    _fromAmount.dispose();
-    _toAmount.dispose();
+    _amount.dispose();
+    _result.dispose();
     _rate.dispose();
-    _debtView.dispose();
     super.dispose();
   }
 
@@ -124,21 +115,16 @@ class _CurrencyConversionDialogState extends State<CurrencyConversionDialog> {
     return total;
   }
 
-  /// Currencies the customer actually holds (positive balance): the only
-  /// ones that can be converted from.
   List<Currency> _heldCurrencies(List<Currency> all) => [
         for (final c in all)
           if (_position(c.code) > 0) c,
       ];
 
-  /// Currencies the customer owes (negative balance).
   List<Currency> _debtCurrencies(List<Currency> all) => [
         for (final c in all)
           if (_position(c.code) < 0) c,
       ];
 
-  /// What can be converted into: in settle mode only the currencies the
-  /// customer owes, otherwise any currency except the one converted from.
   List<Currency> _toChoices(List<Currency> all) => _mode == _Mode.settle
       ? _debtCurrencies(all)
       : [
@@ -146,26 +132,17 @@ class _CurrencyConversionDialogState extends State<CurrencyConversionDialog> {
             if (c != _from) c,
         ];
 
-  void _setTo(Currency? c) {
-    _to = c;
-    _debtView.text = c == null || _position(c.code) >= 0 ? '' : MoneyFormat.amount(-_position(c.code), c);
-  }
-
-  void _setMode(_Mode mode) {
-    if (mode == _mode) return;
-    final all = context.read<AppSession>().activeCurrencies;
-    setState(() {
-      _mode = mode;
-      _driver = _Side.from;
-      _fromAmount.clear();
-      _toAmount.clear();
-      _setTo(_toChoices(all).firstOrNull);
-    });
-    _loadRate();
+  int _fullDebtMinor(Currency? to) {
+    if (to == null) return 0;
+    final position = _position(to.code);
+    return position < 0 ? -position : 0;
   }
 
   Currency? get _base => _fromIsBase ? _from : _to;
   Currency? get _quote => _fromIsBase ? _to : _from;
+
+  Currency? get _amountCurrency => _mode == _Mode.settle ? _to : _from;
+  Currency? get _resultCurrency => _mode == _Mode.settle ? _from : _to;
 
   Decimal? get _boardRate {
     final b = _board;
@@ -173,19 +150,31 @@ class _CurrencyConversionDialogState extends State<CurrencyConversionDialog> {
     return _fromIsBase ? b.buyRate : b.sellRate;
   }
 
-  /// Loads the board rate of the current pair and fills the rate field.
-  ///
-  /// The rate is always shown the natural way, `1 foreign = ? local`
-  /// (e.g. `1 USD = ? AFN`): the currency that comes later in the currency
-  /// order is the base. Only when a board rate exists solely for the
-  /// opposite direction is that one used instead.
+  void _setMode(_Mode mode) {
+    if (mode == _mode) return;
+    final all = context.read<AppSession>().activeCurrencies;
+    setState(() {
+      _mode = mode;
+      _rateEdited = false;
+      _resultEdited = false;
+      _amount.clear();
+      _result.clear();
+      _to = _toChoices(all).firstOrNull;
+      if (mode == _Mode.settle) {
+        final debt = _fullDebtMinor(_to);
+        if (_to != null && debt > 0) _amount.text = MoneyFormat.amount(debt, _to!);
+      }
+    });
+    _loadRate();
+  }
+
   Future<void> _loadRate() async {
     final from = _from, to = _to;
     if (from == null || to == null || from == to) {
       setState(() {
         _board = null;
-        _rate.clear();
-        _refreshAmounts();
+        if (!_rateEdited) _rate.clear();
+        _syncResultFromRate();
       });
       return;
     }
@@ -203,33 +192,61 @@ class _CurrencyConversionDialogState extends State<CurrencyConversionDialog> {
     setState(() {
       _fromIsBase = fromIsBase;
       _board = board;
-      _rate.text = _boardRate?.toCanonical() ?? '';
-      _refreshAmounts();
+      if (!_rateEdited) {
+        _rate.text = _boardRate?.toCanonical() ?? '';
+        _resultEdited = false;
+      }
+      if (_mode == _Mode.settle && !_resultEdited) {
+        final debt = _fullDebtMinor(to);
+        if (debt > 0 && _amount.text.trim().isEmpty) {
+          _amount.text = MoneyFormat.amount(debt, to);
+        }
+      }
+      _syncResultFromRate();
     });
   }
 
-  /// Recomputes the amounts after the currencies or the rate changed.
-  /// In settle mode the amount is first set to exactly what clears the debt
-  /// (or everything the customer holds, when that is not enough).
-  void _refreshAmounts() {
-    final from = _from, to = _to;
-    if (_mode == _Mode.settle && from != null && to != null) {
-      final debt = -_position(to.code);
-      if (debt > 0) {
-        _driver = _Side.to;
-        _toAmount.text = MoneyFormat.amount(debt, to);
-        _syncOther();
-        final needed = _preview().fromMinor;
-        final held = _position(from.code);
-        if (needed != null && needed > held) {
-          _driver = _Side.from;
-          _fromAmount.text = MoneyFormat.amount(held, from);
-          _syncOther();
-        }
-        return;
-      }
+  void _useBoardRate() {
+    setState(() {
+      _rateEdited = false;
+      _resultEdited = false;
+      _rate.text = _boardRate?.toCanonical() ?? '';
+      _syncResultFromRate();
+    });
+  }
+
+  /// Fills the result from `مبلغ × نرخ`, like خرید ارز.
+  void _syncResultFromRate() {
+    if (_resultEdited) return;
+    final p = _preview();
+    final currency = _resultCurrency;
+    final minor = _mode == _Mode.settle ? p.fromMinor : p.toMinor;
+    _result.text = minor == null || currency == null ? '' : MoneyFormat.amount(minor, currency);
+  }
+
+  /// Derives the rate from amount ÷ result so a typed total sticks.
+  void _syncRateFromResult() {
+    final amountCur = _amountCurrency, resultCur = _resultCurrency;
+    final base = _base, quote = _quote;
+    if (amountCur == null || resultCur == null || base == null || quote == null) return;
+    final amountMinor = MoneyFormat.tryParse(_amount.text, amountCur);
+    final resultMinor = MoneyFormat.tryParse(_result.text, resultCur);
+    if (amountMinor == null || amountMinor <= 0 || resultMinor == null || resultMinor <= 0) return;
+
+    final fromMinor = _mode == _Mode.settle ? resultMinor : amountMinor;
+    final toMinor = _mode == _Mode.settle ? amountMinor : resultMinor;
+    final baseMinor = _fromIsBase ? fromMinor : toMinor;
+    final quoteMinor = _fromIsBase ? toMinor : fromMinor;
+    try {
+      final rate = quote
+          .toDecimal(quoteMinor)
+          .divide(base.toDecimal(baseMinor), base.rateScale, RoundingMode.halfUp);
+      if (!rate.isPositive) return;
+      _rate.text = rate.toCanonical();
+      _rateEdited = true;
+    } on DomainError {
+      // Preview shows the validation message.
     }
-    _syncOther();
   }
 
   _Preview _preview() {
@@ -239,21 +256,25 @@ class _CurrencyConversionDialogState extends State<CurrencyConversionDialog> {
     final from = _from, to = _to, base = _base, quote = _quote;
     if (from == null || to == null || base == null || quote == null) return empty;
     if (from == to) return fail('ارز مبدأ و مقصد نباید یکی باشند.');
-    final driverText = (_driver == _Side.from ? _fromAmount : _toAmount).text.trim();
-    if (driverText.isEmpty || _rate.text.trim().isEmpty) return empty;
+    if (_amount.text.trim().isEmpty || _rate.text.trim().isEmpty) return empty;
     try {
       final rate = Decimal.parse(_rate.text.replaceAll(',', ''));
       final exchangeRate = ExchangeRate.of(base, quote, rate);
-      final driverCurrency = _driver == _Side.from ? from : to;
-      final driverMinor = MoneyFormat.parse(driverText, driverCurrency);
-      if (driverMinor <= 0) return fail('مبلغ باید بزرگتر از صفر باشد.');
-      // When the target amount is fixed (clearing a debt) round the source
-      // amount up, so the debt is never left short by a rounding unit.
-      final divideMode = _mode == _Mode.settle && _driver == _Side.to ? RoundingMode.up : RoundingMode.halfUp;
-      final baseMinor = driverCurrency == base
-          ? driverMinor
-          : quote.toDecimal(driverMinor).divide(rate, base.precision, divideMode).toMinor(base.precision);
-      final quoteMinor = baseMinor <= 0 ? 0 : exchangeRate.convert(baseMinor);
+      final amountCur = _amountCurrency!;
+      final amountMinor = MoneyFormat.parse(_amount.text, amountCur);
+      if (amountMinor <= 0) return fail('مبلغ باید بزرگتر از صفر باشد.');
+
+      // Settle keeps the debt exact; convert keeps the source amount exact.
+      final divideMode = _mode == _Mode.settle ? RoundingMode.up : RoundingMode.halfUp;
+      final int baseMinor;
+      final int quoteMinor;
+      if (amountCur == base) {
+        baseMinor = amountMinor;
+        quoteMinor = exchangeRate.convert(baseMinor);
+      } else {
+        baseMinor = quote.toDecimal(amountMinor).divide(rate, base.precision, divideMode).toMinor(base.precision);
+        quoteMinor = baseMinor <= 0 ? 0 : exchangeRate.convert(baseMinor);
+      }
       if (quoteMinor <= 0) return fail('مبلغ معادل پس از گرد کردن صفر می‌شود.');
       return (
         fromMinor: _fromIsBase ? baseMinor : quoteMinor,
@@ -267,17 +288,6 @@ class _CurrencyConversionDialogState extends State<CurrencyConversionDialog> {
     }
   }
 
-  /// Fills the amount field the user is not typing in with its equivalent.
-  void _syncOther() {
-    final p = _preview();
-    final fromDriven = _driver == _Side.from;
-    final currency = fromDriven ? _to : _from;
-    final minor = fromDriven ? p.toMinor : p.fromMinor;
-    (fromDriven ? _toAmount : _fromAmount).text =
-        minor == null || currency == null ? '' : MoneyFormat.amount(minor, currency);
-  }
-
-  /// Error text when the amount to convert exceeds what the customer holds.
   String? _overBalanceError(_Preview p) {
     final from = _from;
     if (from == null || p.fromMinor == null) return null;
@@ -297,6 +307,14 @@ class _CurrencyConversionDialogState extends State<CurrencyConversionDialog> {
     if (over != null) {
       GfToast.error(context, over);
       return;
+    }
+    if (_mode == _Mode.settle) {
+      final debt = _fullDebtMinor(to);
+      final paying = MoneyFormat.tryParse(_amount.text, to) ?? 0;
+      if (debt > 0 && paying > debt) {
+        GfToast.error(context, 'مقدار بدهی بیشتر از بدهی مشتری است.');
+        return;
+      }
     }
     final s = context.read<AppSession>();
     final drawerId = s.activeDrawers.firstOrNull?.id;
@@ -335,14 +353,15 @@ class _CurrencyConversionDialogState extends State<CurrencyConversionDialog> {
   @override
   Widget build(BuildContext context) {
     final s = context.watch<AppSession>();
-    final from = _from, to = _to, base = _base, quote = _quote;
+    final from = _from, to = _to;
+    final amountCur = _amountCurrency;
+    final resultCur = _resultCurrency;
     final p = _preview();
     final settle = _mode == _Mode.settle;
     final held = _heldCurrencies(s.activeCurrencies);
     final debts = _debtCurrencies(s.activeCurrencies);
+    final board = _boardRate;
 
-    // Only the outcome of a debt payment and real problems are shown below
-    // the steps; no explanatory text otherwise.
     final notes = <Widget>[];
     if (held.isEmpty) {
       notes.add(const InfoBanner('این مشتری ارزی ندارد که تبدیل شود.', tone: BannerTone.warning));
@@ -367,103 +386,113 @@ class _CurrencyConversionDialogState extends State<CurrencyConversionDialog> {
       }
     }
 
-    final fromPicker = CurrencyPicker(
-      label: settle ? 'ارز موجودی' : 'ارز',
-      value: from,
-      currencies: held,
+    final leftPicker = CurrencyPicker(
+      label: settle ? 'ارز بدهی' : 'ارز مبدأ',
+      value: settle ? to : from,
+      currencies: settle ? debts : held,
       onChanged: (c) {
         setState(() {
-          _from = c;
-          if (!settle && _to == c) _setTo(_toChoices(s.activeCurrencies).firstOrNull);
+          _rateEdited = false;
+          _resultEdited = false;
+          _result.clear();
+          if (settle) {
+            _to = c;
+            final debt = _fullDebtMinor(c);
+            _amount.text = debt > 0 ? MoneyFormat.amount(debt, c) : '';
+          } else {
+            _from = c;
+            if (_to == c) _to = _toChoices(s.activeCurrencies).firstOrNull;
+            _amount.clear();
+          }
         });
         _loadRate();
       },
     );
-    final fromAmountField = AmountField(
-      controller: _fromAmount,
-      label: settle ? 'مبلغ برداشت' : 'مبلغ',
+    final rightPicker = CurrencyPicker(
+      label: settle ? 'ارز موجودی' : 'ارز مقصد',
+      value: settle ? from : to,
+      currencies: settle ? held : _toChoices(s.activeCurrencies),
+      onChanged: (c) {
+        setState(() {
+          _rateEdited = false;
+          _resultEdited = false;
+          _result.clear();
+          if (settle) {
+            _from = c;
+          } else {
+            _to = c;
+          }
+        });
+        _loadRate();
+      },
+    );
+
+    final amountIsBase = amountCur != null && amountCur == _base;
+    final convertHint = amountCur == null || resultCur == null || _base == null || _quote == null
+        ? 'مبلغ مقصد از روی مبلغ و نرخ حساب می‌شود و قابل ویرایش است.'
+        : amountIsBase
+            ? 'مبلغ ${resultCur.nameFa} = مبلغ ${amountCur.nameFa} × نرخ. با تغییر مبلغ ${resultCur.nameFa}، نرخ تنظیم می‌شود.'
+            : 'مبلغ ${resultCur.nameFa} = مبلغ ${amountCur.nameFa} ÷ نرخ '
+                '(نرخ: ۱ ${_base!.nameFa} = ? ${_quote!.nameFa}). با تغییر مبلغ ${resultCur.nameFa}، نرخ تنظیم می‌شود.';
+
+    final amountField = AmountField(
+      controller: _amount,
+      label: settle
+          ? 'مبلغ بدهی ${amountCur?.nameFa ?? ''}'
+          : 'مبلغ ${amountCur?.nameFa ?? ''}',
+      hint: settle ? '0' : (from == null ? '0' : MoneyFormat.amount(_position(from.code), from)),
       onChanged: (_) => setState(() {
-        _driver = _Side.from;
-        _syncOther();
+        _resultEdited = false;
+        _syncResultFromRate();
+      }),
+    );
+    final rateField = GfTextField(
+      label: _base == null || _quote == null
+          ? 'نرخ'
+          : 'هر ۱ ${_base!.nameFa} چند ${_quote!.nameFa}؟',
+      hint: '0',
+      controller: _rate,
+      required: true,
+      textAlign: TextAlign.end,
+      keyboardType: const TextInputType.numberWithOptions(decimal: true),
+      inputFormatters: const [ThousandsSeparatorInputFormatter()],
+      onChanged: (_) => setState(() {
+        _rateEdited = true;
+        _resultEdited = false;
+        _syncResultFromRate();
+      }),
+    );
+    final resultField = AmountField(
+      controller: _result,
+      label: settle
+          ? 'مبلغ برداشت ${resultCur?.nameFa ?? ''}'
+          : 'مبلغ ${resultCur?.nameFa ?? ''} (نتیجه)',
+      hint: 'قابل ویرایش',
+      onChanged: (_) => setState(() {
+        _resultEdited = true;
+        _syncRateFromResult();
       }),
     );
 
-    final Widget step1;
-    final Widget step2;
-    if (settle) {
-      step1 = DialogStepCard(
-        number: 1,
-        title: 'کدام بدهی پرداخت شود؟',
-        child: DialogResponsiveRow(
-          children: [
-            CurrencyPicker(
-              label: 'ارز بدهی',
-              value: to,
-              currencies: debts,
-              onChanged: (c) {
-                setState(() => _setTo(c));
-                _loadRate();
-              },
-            ),
-            AmountField(controller: _debtView, label: 'مقدار بدهی', enabled: false),
-          ],
-        ),
-      );
-      step2 = DialogStepCard(
-        number: 2,
-        title: 'با کدام موجودی پرداخت شود؟',
-        child: DialogResponsiveRow(children: [fromPicker, fromAmountField]),
-      );
-    } else {
-      step1 = DialogStepCard(
-        number: 1,
-        title: 'چه ارزی از حساب مشتری کم شود؟',
-        child: DialogResponsiveRow(children: [fromPicker, fromAmountField]),
-      );
-      step2 = DialogStepCard(
-        number: 2,
-        title: 'به چه ارزی تبدیل شود؟',
-        child: DialogResponsiveRow(
-          children: [
-            CurrencyPicker(
-              label: 'ارز',
-              value: to,
-              currencies: _toChoices(s.activeCurrencies),
-              onChanged: (c) {
-                setState(() => _setTo(c));
-                _loadRate();
-              },
-            ),
-            AmountField(
-              controller: _toAmount,
-              label: 'مبلغ دریافتی',
-              onChanged: (_) => setState(() {
-                _driver = _Side.to;
-                _syncOther();
-              }),
-            ),
-          ],
-        ),
-      );
-    }
-
-    final step3 = DialogStepCard(
-      number: 3,
-      title: 'نرخ و تاریخ',
-      child: DialogResponsiveRow(
-        children: [
-          GfTextField(
-            label: 'هر ۱ ${base?.nameFa ?? ''} چند ${quote?.nameFa ?? ''}؟',
-            controller: _rate,
-            required: true,
-            textAlign: TextAlign.end,
-            keyboardType: const TextInputType.numberWithOptions(decimal: true),
-            inputFormatters: const [ThousandsSeparatorInputFormatter()],
-            onChanged: (_) => setState(_refreshAmounts),
+    final rateHint = Row(
+      children: [
+        Icon(Icons.info_outline, size: 14, color: AppColors.textMuted),
+        const SizedBox(width: 6),
+        Expanded(
+          child: Text(
+            board == null
+                ? 'برای این جفت ارز نرخ تابلو ثبت نشده است.'
+                : 'نرخ تابلو: ۱ ${_base?.nameFa ?? ''} = ${MoneyFormat.decimal(board)} ${_quote?.nameFa ?? ''}',
+            style: AppTypography.caption.copyWith(color: AppColors.textSecondary),
           ),
-          BusinessDateField(value: _date, onChanged: (d) => setState(() => _date = d)),
-        ],
-      ),
+        ),
+        if (board != null && _rateEdited && _rate.text != board.toCanonical())
+          TextButton.icon(
+            onPressed: _useBoardRate,
+            icon: const Icon(Icons.restart_alt, size: 16),
+            label: const Text('استفاده از نرخ تابلو'),
+          ),
+      ],
     );
 
     return GfDialogShell(
@@ -482,7 +511,6 @@ class _CurrencyConversionDialogState extends State<CurrencyConversionDialog> {
         crossAxisAlignment: CrossAxisAlignment.stretch,
         mainAxisSize: MainAxisSize.min,
         children: [
-          // The debt option only makes sense for a customer who owes something.
           if (debts.isNotEmpty) ...[
             GfChoiceChips<_Mode>(
               expand: true,
@@ -495,11 +523,47 @@ class _CurrencyConversionDialogState extends State<CurrencyConversionDialog> {
             ),
             const SizedBox(height: 12),
           ],
-          step1,
+          DialogStepCard(
+            number: 1,
+            title: settle ? 'ارز بدهی و موجودی' : 'ارز مبدأ و مقصد',
+            child: DialogResponsiveRow(children: [leftPicker, rightPicker]),
+          ),
           const SizedBox(height: 12),
-          step2,
+          DialogStepCard(
+            number: 2,
+            title: settle ? 'مبلغ و نرخ' : 'تبدیل مبلغ',
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text(
+                  settle
+                      ? 'مبلغ مقابل = مبلغ × نرخ. با تغییر مبلغ مقابل، نرخ خودکار تنظیم می‌شود.'
+                      : convertHint,
+                  style: AppTypography.caption.copyWith(color: AppColors.textSecondary),
+                ),
+                const SizedBox(height: 12),
+                DialogResponsiveRow(children: [amountField, rateField, resultField]),
+                const SizedBox(height: 8),
+                rateHint,
+                if (from != null) ...[
+                  const SizedBox(height: 8),
+                  Text(
+                    settle
+                        ? 'موجودی قابل برداشت: ${MoneyFormat.withName(_position(from.code), from)}'
+                        : 'موجودی قابل تبدیل: ${MoneyFormat.withName(_position(from.code), from)}',
+                    style: AppTypography.caption.copyWith(color: AppColors.textSecondary),
+                  ),
+                ],
+              ],
+            ),
+          ),
           const SizedBox(height: 12),
-          step3,
+          DialogStepCard(
+            number: 3,
+            title: 'تاریخ',
+            child: BusinessDateField(value: _date, onChanged: (d) => setState(() => _date = d)),
+          ),
           for (final w in notes) ...[
             const SizedBox(height: 12),
             w,

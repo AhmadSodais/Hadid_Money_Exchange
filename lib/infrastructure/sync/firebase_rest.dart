@@ -5,8 +5,6 @@ import 'dart:io';
 import '../../core/constants/app_constants.dart';
 
 final class FirebaseConfig {
-  static const defaultRoot = 'hadid';
-
   /// The server link and Web API key compiled into the app
   /// (`AppConstants.firebaseDatabaseUrl` / `firebaseWebApiKey`). Null while
   /// either value is empty or invalid, so a fresh install never guesses.
@@ -25,6 +23,9 @@ final class FirebaseConfig {
     }
   }
 
+  /// Accepts the Realtime Database origin only
+  /// (`https://<project>.firebaseio.com` or `.firebasedatabase.app`).
+  /// Extra path segments from older installs are ignored.
   factory FirebaseConfig.fromServerLink(String link, String apiKey) {
     final uri = Uri.tryParse(link.trim());
     if (uri == null ||
@@ -36,21 +37,11 @@ final class FirebaseConfig {
         uri.hasFragment) {
       throw const FormatException('لینک سرور معتبر نیست.');
     }
-    final segments = uri.pathSegments.toList();
-    if (segments.isNotEmpty && segments.last.isEmpty) segments.removeLast();
-    if (segments.length > 1) {
-      throw const FormatException('لینک سرور فقط می‌تواند یک پوشه داشته باشد.');
-    }
-    return FirebaseConfig(
-      uri.origin,
-      segments.singleOrNull ?? defaultRoot,
-      apiKey,
-    );
+    return FirebaseConfig(uri.origin, apiKey);
   }
 
-  FirebaseConfig(String databaseUrl, String root, String apiKey)
+  FirebaseConfig(String databaseUrl, String apiKey)
     : database = Uri.parse(databaseUrl.trim()),
-      root = root.trim(),
       apiKey = apiKey.trim() {
     final host = database.host;
     if (database.scheme != 'https' ||
@@ -61,20 +52,17 @@ final class FirebaseConfig {
         database.hasQuery ||
         database.hasFragment ||
         (database.path.isNotEmpty && database.path != '/') ||
-        !RegExp(r'^[A-Za-z0-9_-]{1,80}$').hasMatch(this.root) ||
         !RegExp(r'^[A-Za-z0-9_-]+$').hasMatch(this.apiKey)) {
       throw const FormatException(
-        'نشانی سرور، پوشه یا کلید دسترسی معتبر نیست.',
+        'نشانی سرور یا کلید دسترسی معتبر نیست.',
       );
     }
   }
 
   final Uri database;
-  final String root;
   final String apiKey;
 
-  String get serverLink =>
-      root == defaultRoot ? database.origin : '${database.origin}/$root';
+  String get serverLink => database.origin;
 }
 
 final class FirebaseFailure implements Exception {
@@ -227,29 +215,67 @@ final class FirebaseRest implements FirebaseRemote {
     return _token!;
   }
 
-  Future<Uri> _snapshotUri() async => config.database.replace(
-    pathSegments: ['users', _uid!, config.root, 'ledger_snapshot.json'],
+  Future<Uri> _uri(List<String> path) async => config.database.replace(
+    pathSegments: path,
     queryParameters: {'auth': await _idToken()},
   );
 
+  /// Canonical path: table keys live directly under `users/{uid}`.
+  Future<Uri> _userUri() => _uri(['users', '$_uid.json']);
+
+  Future<Uri> _legacyLedgerUri() => _uri(['users', _uid!, 'ledger.json']);
+
+  Future<Uri> _legacySnapshotUri() =>
+      _uri(['users', _uid!, 'hadid', 'ledger_snapshot.json']);
+
   @override
   Future<({Object? value, String etag})> read() async {
-    final result = await _request('GET', await _snapshotUri(), etag: true);
-    if (result.etag == null) {
+    final current = await _request('GET', await _userUri(), etag: true);
+    if (current.etag == null) {
       throw const FirebaseFailure('سرور شناسهٔ نسخه را برنگرداند.');
     }
-    return (value: result.value, etag: result.etag!);
+    if (_hasCloudPayload(current.value)) {
+      return (value: current.value, etag: current.etag!);
+    }
+    // One-time bridges for older layouts until the next push rewrites them.
+    for (final uri in [await _legacyLedgerUri(), await _legacySnapshotUri()]) {
+      try {
+        final legacy = await _request('GET', uri, etag: true);
+        if (_hasCloudPayload(legacy.value)) {
+          return (value: legacy.value, etag: current.etag!);
+        }
+      } on FirebaseFailure {
+        // Missing legacy path is normal for new installs.
+      }
+    }
+    return (value: current.value, etag: current.etag!);
+  }
+
+  static bool _hasCloudPayload(Object? value) {
+    if (value is! Map) return false;
+    if (value['format'] != null) return true;
+    final ledger = value['ledger'];
+    return ledger is Map && ledger['format'] != null;
   }
 
   @override
   Future<void> write(Object? data, String etag) async {
     await _request(
       data == null ? 'DELETE' : 'PUT',
-      await _snapshotUri(),
+      await _userUri(),
       body: data,
       match: etag,
       discardBody: true,
     );
+    if (data != null) {
+      for (final uri in [await _legacyLedgerUri(), await _legacySnapshotUri()]) {
+        try {
+          await _request('DELETE', uri, discardBody: true);
+        } on FirebaseFailure {
+          // Old path may already be empty; table keys under uid are canonical.
+        }
+      }
+    }
   }
 
   Future<({Object? value, String? etag})> _request(

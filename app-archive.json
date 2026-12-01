@@ -4,30 +4,32 @@
   "items": [
     {
       "version": "1.0.2",
-      "shortVersion": 3,
+      "fullVersion": "1.0.2+9",
+      "shortVersion": 9,
       "changes": [
         {
           "type": "feat",
-          "message": "Describe your change here"
+          "message": "new update"
         }
       ],
-      "date": "2026-10-25",
+      "date": "2026-12-01",
       "mandatory": false,
-      "url": "https://raw.githubusercontent.com/AhmadSodais/Hadid_Money_Exchange/main/releases/1.0.2+3-windows",
+      "url": "https://raw.githubusercontent.com/AhmadSodais/Money-Exchange-Updater/main/releases/1.0.2+9-windows",
       "platform": "windows"
     },
     {
-      "version": "1.0.1",
-      "shortVersion": 2,
+      "version": "1.0.2",
+      "fullVersion": "1.0.2+8",
+      "shortVersion": 8,
       "changes": [
         {
           "type": "feat",
-          "message": "First public release"
+          "message": "test2"
         }
       ],
-      "date": "2026-10-22",
+      "date": "2026-12-01",
       "mandatory": false,
-      "url": "https://raw.githubusercontent.com/AhmadSodais/Hadid_Money_Exchange/main/releases/1.0.0+2-windows",
+      "url": "https://raw.githubusercontent.com/AhmadSodais/Money-Exchange-Updater/main/releases/1.0.2+8-windows",
       "platform": "windows"
     }
   ]

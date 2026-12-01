@@ -8,8 +8,8 @@ import '../database/exchange_database.dart';
 
 typedef SnapshotTables = Map<String, List<String>>;
 
-/// A consistent copy of Hadid's business data. Rows are encoded as strings
-/// so RTDB preserves null columns and exact 64-bit SQLite integers.
+/// A consistent copy of Hadid's business data. Locally, rows stay JSON
+/// strings; on the cloud they are stored as native objects under each table.
 abstract final class LedgerSnapshot {
   static const tables = {
     'currencies': 'code',
@@ -76,30 +76,224 @@ abstract final class LedgerSnapshot {
     return result;
   }
 
-  static String digest(SnapshotTables data) =>
+  /// Canonical digest: null fields omitted so RTDB round-trips match.
+  static String digest(SnapshotTables data) => sha256
+      .convert(
+        utf8.encode(
+          jsonEncode({
+            for (final entry in data.entries)
+              entry.key: [
+                for (final row in entry.value) _canonicalRow(jsonDecode(row)),
+              ],
+          }),
+        ),
+      )
+      .toString();
+
+  /// Older cloud formats hashed the raw row-string lists.
+  static String _legacyDigest(SnapshotTables data) =>
       sha256.convert(utf8.encode(jsonEncode(data))).toString();
 
-  static Map<String, Object?> encode(SnapshotTables data) => {
-    'schema': ExchangeDatabase.latestVersion,
-    'format': 1,
-    'digest': digest(data),
-    'tables': {
-      for (final entry in data.entries)
-        entry.key: {
-          'count': entry.value.length,
-          for (var i = 0; i < entry.value.length; i++) 'r$i': entry.value[i],
-        },
-    },
+  static Map<String, Object?> _canonicalRow(Object? raw) {
+    if (raw is! Map) {
+      throw const FormatException('نسخه پشتیبان ابری ناقص است.');
+    }
+    return {
+      for (final key in raw.keys.map((k) => '$k').toList()..sort())
+        if (raw[key] != null) key: raw[key],
+    };
+  }
+
+  /// Cloud layout matches the POS RTDB shape: `users/{uid}/{table}` as a
+  /// real array of row objects (index `0` unused / null; rows from `1`…),
+  /// same pattern as categories/customers in the other project.
+  static const cloudFormat = 5;
+
+  static const metaKeys = {
+    'schema',
+    'format',
+    'digest',
+    'revision',
+    'uploadedAt',
   };
 
+  static Map<String, Object?> encode(SnapshotTables data) {
+    final out = <String, Object?>{
+      'schema': ExchangeDatabase.latestVersion,
+      'format': cloudFormat,
+      'digest': digest(data),
+    };
+    for (final entry in data.entries) {
+      final encoded = _encodeTable(entry.key, entry.value);
+      if (encoded != null) out[entry.key] = encoded;
+    }
+    return out;
+  }
+
+  /// POS-style list: `[null, rowId1, rowId2, …]` for integer ids, or
+  /// `[null, …rows]` for string-key tables. Empty tables are omitted.
+  static List<Object?>? _encodeTable(String table, List<String> rows) {
+    if (rows.isEmpty) return null;
+    final pk = tables[table]!;
+    if (pk == 'id') {
+      final byId = <int, Map<String, Object?>>{};
+      var maxId = 0;
+      for (final encoded in rows) {
+        final row = _canonicalRow(jsonDecode(encoded));
+        final id = row['id'];
+        final idInt = id is int ? id : int.parse('$id');
+        byId[idInt] = row;
+        if (idInt > maxId) maxId = idInt;
+      }
+      return [null, for (var i = 1; i <= maxId; i++) byId[i]];
+    }
+    return [null, for (final encoded in rows) _canonicalRow(jsonDecode(encoded))];
+  }
+
   static SnapshotTables decode(Object? value) {
-    if (value is! Map ||
-        value['format'] != 1 ||
-        value['schema'] != ExchangeDatabase.latestVersion ||
-        value['tables'] is! Map) {
+    final envelope = _unwrap(value);
+    if (envelope['schema'] != ExchangeDatabase.latestVersion) {
       throw const FormatException('قالب نسخهٔ پشتیبان ابری سازگار نیست.');
     }
-    final data = value['tables'] as Map;
+    final format = envelope['format'];
+    final SnapshotTables result;
+    switch (format) {
+      case cloudFormat:
+        result = _decodePosTables(envelope);
+      case 4:
+        result = _decodeRIndexedTables(envelope);
+      case 3:
+        result = _decodeStringTables(envelope);
+      case 2:
+        result = _decodeDataBlob(envelope['data']);
+      case 1:
+        result = _decodeLegacyNested(envelope['tables']);
+      default:
+        throw const FormatException('قالب نسخهٔ پشتیبان ابری سازگار نیست.');
+    }
+    final expected = format == cloudFormat || format == 4
+        ? digest(result)
+        : _legacyDigest(result);
+    if (envelope['digest'] != expected) {
+      throw const FormatException('صحت نسخه پشتیبان ابری تأیید نشد.');
+    }
+    return result;
+  }
+
+  /// Accepts either the flat `users/{uid}` map or a legacy `{ ledger: ... }` wrap.
+  static Map _unwrap(Object? value) {
+    if (value is! Map) {
+      throw const FormatException('قالب نسخهٔ پشتیبان ابری سازگار نیست.');
+    }
+    final ledger = value['ledger'];
+    if (ledger is Map && value['format'] == null) return ledger;
+    return value;
+  }
+
+  static SnapshotTables _decodePosTables(Map envelope) {
+    final result = <String, List<String>>{};
+    for (final table in tables.keys) {
+      result[table] = _rowsFromPosNode(table, envelope[table]);
+    }
+    return result;
+  }
+
+  static List<String> _rowsFromPosNode(String table, Object? raw) {
+    if (raw == null) return const [];
+    final pk = tables[table]!;
+    final rows = <Map<String, Object?>>[];
+    if (raw is List) {
+      for (final item in raw) {
+        if (item is Map) rows.add(_canonicalRow(item));
+      }
+    } else if (raw is Map) {
+      // Firebase sometimes stores numeric keys as a map; also accepts id maps.
+      if (raw['count'] == 0 && raw.length == 1) return const [];
+      for (final item in raw.values) {
+        if (item is Map) rows.add(_canonicalRow(item));
+      }
+    } else {
+      throw const FormatException('نسخه پشتیبان ابری ناقص است.');
+    }
+    rows.sort((a, b) {
+      final av = a[pk];
+      final bv = b[pk];
+      if (av is num && bv is num) return av.compareTo(bv);
+      return '$av'.compareTo('$bv');
+    });
+    return [for (final row in rows) jsonEncode(row)];
+  }
+
+  static SnapshotTables _decodeRIndexedTables(Map envelope) {
+    final result = <String, List<String>>{};
+    for (final table in tables.keys) {
+      final raw = envelope[table];
+      if (raw == null) {
+        result[table] = const [];
+        continue;
+      }
+      if (raw is! Map) {
+        throw const FormatException('نسخه پشتیبان ابری ناقص است.');
+      }
+      if (raw['count'] == 0 && raw.keys.length == 1) {
+        result[table] = const [];
+        continue;
+      }
+      final rows = <String>[];
+      for (var i = 0; i < raw.length; i++) {
+        final row = raw['r$i'];
+        if (row is! Map) {
+          throw const FormatException('نسخه پشتیبان ابری ناقص است.');
+        }
+        rows.add(jsonEncode(_canonicalRow(row)));
+      }
+      if (rows.length != raw.length) {
+        throw const FormatException('نسخه پشتیبان ابری ناقص است.');
+      }
+      result[table] = rows;
+    }
+    return result;
+  }
+
+  static SnapshotTables _decodeStringTables(Map envelope) {
+    final result = <String, List<String>>{};
+    for (final table in tables.keys) {
+      final raw = envelope[table];
+      if (raw is! String) {
+        throw const FormatException('نسخه پشتیبان ابری ناقص است.');
+      }
+      final rows = jsonDecode(raw);
+      if (rows is! List || rows.any((row) => row is! String)) {
+        throw const FormatException('نسخه پشتیبان ابری ناقص است.');
+      }
+      result[table] = rows.cast<String>();
+    }
+    return result;
+  }
+
+  static SnapshotTables _decodeDataBlob(Object? raw) {
+    if (raw is! String) {
+      throw const FormatException('نسخه پشتیبان ابری ناقص است.');
+    }
+    final decoded = jsonDecode(raw);
+    if (decoded is! Map) {
+      throw const FormatException('نسخه پشتیبان ابری ناقص است.');
+    }
+    final result = <String, List<String>>{};
+    for (final table in tables.keys) {
+      final rows = decoded[table];
+      if (rows is! List || rows.any((row) => row is! String)) {
+        throw const FormatException('نسخه پشتیبان ابری ناقص است.');
+      }
+      result[table] = rows.cast<String>();
+    }
+    return result;
+  }
+
+  static SnapshotTables _decodeLegacyNested(Object? data) {
+    if (data is! Map) {
+      throw const FormatException('قالب نسخهٔ پشتیبان ابری سازگار نیست.');
+    }
     final result = <String, List<String>>{};
     for (final table in tables.keys) {
       final rows = data[table];
@@ -111,9 +305,6 @@ abstract final class LedgerSnapshot {
       result[table] = [
         for (var i = 0; i < rows.length - 1; i++) rows['r$i'] as String,
       ];
-    }
-    if (value['digest'] != digest(result)) {
-      throw const FormatException('صحت نسخه پشتیبان ابری تأیید نشد.');
     }
     return result;
   }
